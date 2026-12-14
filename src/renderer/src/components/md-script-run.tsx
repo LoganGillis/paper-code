@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
-import { PanelBottom, SquareArrowOutUpRight } from 'lucide-react'
+import { SquareArrowOutUpRight } from 'lucide-react'
 import { Node, mergeAttributes } from '@tiptap/core'
 import { NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react'
 import type { ReactNodeViewProps } from '@tiptap/react'
@@ -7,7 +7,7 @@ import type { ReactNodeViewProps } from '@tiptap/react'
 import { displayTitle } from '@shared/titles'
 import { IconBadge } from '@/components/icon-picker'
 import { PagePickList } from '@/components/page-picker'
-import { RunOutput } from '@/components/run-output'
+import { InlineOutput, InlineOutputPopped } from '@/components/output-inline'
 import { TypeBadge } from '@/components/type-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -18,6 +18,7 @@ import { useWorkspace } from '@/lib/workspace'
 import { usePopoutOutput } from '@/lib/output-popout'
 import { RunButton } from '@/components/run-button'
 import { runSourceFor } from '@/lib/run-drafts'
+import { useRunClock } from '@/lib/run-clock'
 import { useRunPage } from '@/lib/run-page'
 
 export const ScriptRun = Node.create({
@@ -64,7 +65,9 @@ function ScriptRunView({ node, updateAttributes, editor }: ReactNodeViewProps): 
   )
   const host = getRunContext(editor)
   const accent = pagesById[host.pageId]?.iconColor ?? script?.page.iconColor ?? 'slate'
-  const { run, running, clear, execute } = useRunPage({ tabId: pageId, shared: true })
+  const runner = useRunPage({ tabId: pageId, shared: true })
+  const { run, running, clear } = runner
+  const { execute, timing } = useRunClock(runner)
 
   const output = usePopoutOutput(
     {
@@ -72,7 +75,8 @@ function ScriptRunView({ node, updateAttributes, editor }: ReactNodeViewProps): 
       title: script ? displayTitle(script.page.title) : 'Script',
       accent,
       run,
-      running
+      running,
+      timing
     },
     clear
   )
@@ -140,38 +144,9 @@ function ScriptRunView({ node, updateAttributes, editor }: ReactNodeViewProps): 
         </div>
       ) : null}
       {output.popped ? (
-        <div
-          className="flex items-center justify-between gap-3 border-t border-border/60 bg-sidebar/50 px-3 py-2"
-          contentEditable={false}
-        >
-          <p className="text-[12px] text-muted-foreground">Output is in its own window.</p>
-          <div className="flex gap-1">
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="size-6 text-muted-foreground [&_svg]:size-3.5"
-              aria-label="Show output window"
-              onClick={output.show}
-            >
-              <SquareArrowOutUpRight />
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="size-6 text-muted-foreground [&_svg]:size-3.5"
-              aria-label="Dock output"
-              onClick={output.dock}
-            >
-              <PanelBottom />
-            </Button>
-          </div>
-        </div>
+        <InlineOutputPopped onShow={output.show} onDock={output.dock} />
       ) : run ? (
-        <div className="border-t border-border/60 bg-sidebar/50" contentEditable={false}>
-          <RunOutput run={run} />
-        </div>
+        <InlineOutput run={run} running={running} timing={timing} onClear={clear} />
       ) : null}
     </NodeViewWrapper>
   )

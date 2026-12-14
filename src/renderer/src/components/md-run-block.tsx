@@ -2,18 +2,19 @@ import { useCallback, useState } from 'react'
 import { Node, mergeAttributes } from '@tiptap/core'
 import { NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react'
 import type { ReactNodeViewProps } from '@tiptap/react'
-import { Maximize2, PanelBottom, SquareArrowOutUpRight } from 'lucide-react'
+import { Maximize2, SquareArrowOutUpRight } from 'lucide-react'
 import { CodeEditor } from '@/components/code-editor'
 import { Button } from '@/components/ui/button'
 import { uniqueBlockIdsPlugin } from '@/lib/block-ids'
 import { newBlockId } from '@/lib/run-block'
 import { getRunContext } from '@/lib/run-context'
 import { useWorkspace } from '@/lib/workspace'
-import { RunOutput } from '@/components/run-output'
+import { InlineOutput, InlineOutputPopped } from '@/components/output-inline'
 import { wantsNewTab } from '@/lib/platform'
 import { usePopoutOutput } from '@/lib/output-popout'
 import { RunButton } from '@/components/run-button'
 import { Segmented } from '@/components/editor-bar'
+import { useRunClock } from '@/lib/run-clock'
 import { useRunPage } from '@/lib/run-page'
 
 export const RunnableCode = Node.create({
@@ -76,7 +77,9 @@ function RunnableCodeView({
   const canEdit = editor.isEditable
   const paper = getRunContext(editor)
   const pageId = paper.pageId
-  const { run, running, clear, execute } = useRunPage({ tabId: pageId })
+  const runner = useRunPage({ tabId: pageId })
+  const { run, running, clear } = runner
+  const { execute, timing } = useRunClock(runner)
   const spaceId = paper.spaceId
   const { pagesById, openRunBlock } = useWorkspace()
   const accent = pagesById[pageId]?.iconColor ?? 'slate'
@@ -118,7 +121,8 @@ function RunnableCodeView({
       title: 'Run block',
       accent,
       run,
-      running
+      running,
+      timing
     },
     clear
   )
@@ -195,38 +199,9 @@ function RunnableCodeView({
         />
       </div>
       {output.popped ? (
-        <div
-          className="flex items-center justify-between gap-3 border-t border-border/60 bg-sidebar/50 px-3 py-2"
-          contentEditable={false}
-        >
-          <p className="text-[12px] text-muted-foreground">Output is in its own window.</p>
-          <div className="flex gap-1">
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="size-6 text-muted-foreground [&_svg]:size-3.5"
-              aria-label="Show output window"
-              onClick={output.show}
-            >
-              <SquareArrowOutUpRight />
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              className="size-6 text-muted-foreground [&_svg]:size-3.5"
-              aria-label="Dock output"
-              onClick={output.dock}
-            >
-              <PanelBottom />
-            </Button>
-          </div>
-        </div>
+        <InlineOutputPopped onShow={output.show} onDock={output.dock} />
       ) : run ? (
-        <div className="border-t border-border/60 bg-sidebar/50" contentEditable={false}>
-          <RunOutput run={run} />
-        </div>
+        <InlineOutput run={run} running={running} timing={timing} onClear={clear} />
       ) : null}
     </NodeViewWrapper>
   )
