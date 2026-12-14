@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import type { RunResult } from '@shared/api'
+import type { FolderNode, PageSummary, RunResult, SpaceTree } from '@shared/api'
 import { serializeCsv } from '@shared/csv'
 import { PAGE_TYPES } from '@shared/page-types'
 import { CsvEditor } from '@/components/csv-editor'
@@ -62,6 +62,13 @@ function LogLine({ line }: { line: ShownLog }): React.JSX.Element {
   )
 }
 
+function treePage(tree: SpaceTree | undefined, id: string): PageSummary | undefined {
+  if (!tree) return undefined
+  const walk = (folder: { pages: PageSummary[]; folders: FolderNode[] }): PageSummary | undefined =>
+    folder.pages.find((page) => page.id === id) ?? folder.folders.map(walk).find(Boolean)
+  return walk(tree)
+}
+
 /** Pages the run saved, as chips that open them; plain text where pages cannot be opened. */
 function SavedPages({ saves }: { saves: ShownSave[] }): React.JSX.Element | null {
   const workspace = useOptionalWorkspace()
@@ -69,7 +76,8 @@ function SavedPages({ saves }: { saves: ShownSave[] }): React.JSX.Element | null
   return (
     <div className="mb-1.5 flex flex-wrap items-center gap-1.5" aria-label="Saved pages">
       {saves.map((save, index) => {
-        const page = workspace?.pagesById[save.id]
+        const page =
+          workspace?.pagesById[save.id] ?? treePage(workspace?.trees[save.spaceId], save.id)
         const badge = (
           <IconBadge
             icon={page?.icon ?? PAGE_TYPES[save.type].icon}
