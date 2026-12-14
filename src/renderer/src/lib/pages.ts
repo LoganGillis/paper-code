@@ -184,3 +184,31 @@ export function filterPageHits(
     )
   })
 }
+
+/** A folder anywhere in the sidebar, with the space it is in. */
+export function findFolderNode(
+  trees: Record<string, SpaceTree>,
+  folderId: string
+): { folder: FolderNode; spaceId: string } | null {
+  for (const tree of Object.values(trees)) {
+    const folder = findFolder(tree.folders, folderId)
+    if (folder) return { folder, spaceId: tree.space.id }
+  }
+  return null
+}
+
+/** A page's summary wherever it sits: live, archived, or in the trash. */
+export function findAnyPage(
+  trees: Record<string, SpaceTree>,
+  pageId: string
+): { page: PageSummary; spaceId: string } | null {
+  const hit = collectPages(trees).find((item) => item.page.id === pageId)
+  if (hit) return { page: hit.page, spaceId: hit.spaceId }
+  for (const tree of Object.values(trees)) {
+    const page =
+      (tree.archivedPages ?? []).find((item) => item.id === pageId) ??
+      (tree.trashedPages ?? []).find((item) => item.id === pageId)
+    if (page) return { page, spaceId: tree.space.id }
+  }
+  return null
+}
