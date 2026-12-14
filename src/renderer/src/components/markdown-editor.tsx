@@ -43,7 +43,7 @@ import {
   loadDoc,
   withoutBlockIds
 } from '@/lib/markdown-doc'
-import { HighlightColor, TextColor, UnderlineMark } from '@/lib/markdown-marks'
+import { HighlightColor, TextColor } from '@/lib/markdown-marks'
 import { errorText, showError } from '@/lib/notify'
 import { filterPageHits } from '@/lib/pages'
 import { setRunContext } from '@/lib/run-context'
@@ -88,8 +88,7 @@ function editorExtensions(compact: boolean, placeholder: string): AnyExtension[]
     PageLink,
     ScriptRun,
     TextColor,
-    HighlightColor,
-    UnderlineMark
+    HighlightColor
   ]
 }
 
