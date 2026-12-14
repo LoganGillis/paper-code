@@ -902,3 +902,16 @@ button.paper-crumb:hover {
     transition: none;
   }
 }
+
+/* Long pages: text blocks off screen skip layout and paint until scrolled near. */
+.tiptap:not(.tiptap-compact) > :is(p, h1, h2, h3, ul, ol, blockquote) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1.8em;
+}
+
+/* Background tabs keep their layout, so switching back does not lay the page out again. */
+.paper-pane-idle {
+  content-visibility: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}

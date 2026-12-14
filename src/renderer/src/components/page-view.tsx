@@ -672,7 +672,7 @@ export function PageView(): React.JSX.Element {
         return (
           <div
             key={tab.pageId}
-            className={cn('absolute inset-0 min-h-0 bg-paper', active ? 'z-10' : 'hidden')}
+            className={cn('absolute inset-0 min-h-0 bg-paper', active ? 'z-10' : 'paper-pane-idle')}
             aria-hidden={!active}
           >
             <ErrorBoundary label="This page">
