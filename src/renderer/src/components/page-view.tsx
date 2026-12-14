@@ -26,6 +26,7 @@ import { ErrorBoundary } from '@/components/error-boundary'
 import { PAGE_TITLE_MAX } from '@/lib/pages'
 import { jumpTo, replaceDoc } from '@/lib/editor-jump'
 import { undoWrite } from '@/lib/undo-write'
+import { commitOpenEdits } from '@/lib/open-edits'
 import { resolveJsonFormat, resolveJsonPaste } from '@/lib/json-actions'
 import { useJsonPreview } from '@/lib/json-preview'
 import { clearError, errorText, showError, showUndo } from '@/lib/notify'
@@ -256,13 +257,12 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
   }, [page.id, renamePage, typeTitle])
 
   /** Saves everything typed here that has not been saved yet; rejects if a save failed. */
-  const flushAll = useCallback(
-    () =>
-      Promise.all([saveContent.flush(), saveDescription.flush(), commitTitle()]).then(
-        () => undefined
-      ),
-    [commitTitle, saveContent, saveDescription]
-  )
+  const flushAll = useCallback(() => {
+    commitOpenEdits()
+    return Promise.all([saveContent.flush(), saveDescription.flush(), commitTitle()]).then(
+      () => undefined
+    )
+  }, [commitTitle, saveContent, saveDescription])
 
   // Closing or reloading the window, or quitting, saves first.
   useEffect(() => {
