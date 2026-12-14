@@ -357,7 +357,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
             ? nextSpaceId
             : (spaceId ?? spaces[0]?.id)
         if (hostSpace) {
-          const guide = buildGuidePage(hostSpace, trees)
+          const guide = buildGuidePage(hostSpace)
           storePage(guide)
           rememberGuideData(hostSpace)
           setPage(guide)
@@ -433,7 +433,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       setPage(next)
       setActiveFolderId(next.folderId)
     },
-    [beside?.pageId, openDesk, placeTab, rememberGuideData, spaceId, spaces, storePage, trees]
+    [beside?.pageId, openDesk, placeTab, rememberGuideData, spaceId, spaces, storePage]
   )
 
   useEffect(() => {
