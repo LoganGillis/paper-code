@@ -2,6 +2,15 @@ import prelude from 'virtual:sandbox-prelude'
 import { describe, expect, it } from 'vitest'
 import { makePage } from '../../shared/test-fixtures'
 import type { Page } from '../../shared/api'
+import {
+  MAX_LOGS,
+  MAX_OBJECT_BREADTH,
+  MAX_OUTPUT_CHARS,
+  MAX_RESULT_TEXT,
+  MAX_TABLE_ROWS,
+  MAX_TEXT,
+  OUTPUT_TRUNCATED
+} from '../../shared/run-limits'
 import { runInSandbox } from './host'
 
 const spaces = [{ id: 'ws', name: 'Workshop' }]
@@ -160,13 +169,13 @@ describe('sandbox isolation', () => {
     it(`cannot reach the host from ${source.slice(0, 50)}`, async () => {
       const out = await run(source)
       expect(out.result ?? '').not.toMatch(/process \{|pid|versions/)
-      if (out.error) expect(out.error).toMatch(/process is not defined|No secret named/)
+      if (out.error) expect(out.error).toMatch(/'process' is not defined|No secret named/)
     })
   }
 
   it('blocks the console.log constructor escape', async () => {
     const out = await run('console.log.constructor.constructor("return process")()')
-    expect(out.error).toBe('process is not defined')
+    expect(out.error).toBe("'process' is not defined")
   })
 
   it('wraps host-side errors in sandbox errors', async () => {
@@ -187,12 +196,356 @@ describe('sandbox isolation', () => {
     const out = await run(
       '({ then(resolve) { resolve(typeof resolve.constructor("return process")()) } })'
     )
-    expect(out.error).toMatch(/process is not defined/)
+    expect(out.error).toMatch(/'process' is not defined/)
   })
 
   it('locks Error.prepareStackTrace', async () => {
     const out = await run('Error.prepareStackTrace = () => 1')
-    expect(out.error).toMatch(/read only/)
+    expect(out.error).toMatch(/read-only/)
     expect((await run('String(Error.prepareStackTrace)')).result).toBe('undefined')
+  })
+})
+
+function runWith(
+  source: string,
+  options: { secrets?: Record<string, string>; pages?: Page[]; timeout?: number } = {}
+): ReturnType<typeof runInSandbox> {
+  return runInSandbox(
+    {
+      language: 'javascript',
+      source,
+      context: {
+        page: script,
+        pages: options.pages ?? pages,
+        spaces,
+        folders,
+        secrets: options.secrets ?? {}
+      }
+    },
+    prelude,
+    options.timeout
+  )
+}
+
+const escapedHost = /process \{|pid|ESCAPED|pwned|imported\?!/
+
+describe('sandbox escapes from the audit', () => {
+  it('dynamic import rejects with a sandbox error (B1)', async () => {
+    for (const load of [
+      'eval("import(\'node:fs\')")',
+      'Function("return import(\'node:fs\')")()'
+    ]) {
+      const out = await run(`(async () => {
+        try { await ${load}; return 'imported?!' }
+        catch (e) { return e.constructor.constructor('return typeof process')() + ' ' + e.message }
+      })()`)
+      expect(out.error).toBeUndefined()
+      expect(out.result).toBe("undefined could not load module 'node:fs'")
+    }
+  })
+
+  it('cannot reach child_process through a dynamic import error (B1)', async () => {
+    const out = await run(`(async () => {
+      let e; try { await Function("return import('x')")() } catch (x) { e = x }
+      const proc = e.constructor.constructor('return process')()
+      return proc.getBuiltinModule('child_process').execSync('echo pwned').toString()
+    })()`)
+    expect(out.error).toBe("'process' is not defined")
+  })
+
+  it('reading .stack never throws a host error (B2)', async () => {
+    const setups = [
+      "e.name = Symbol('n')",
+      "Object.defineProperty(e, 'message', { value: Symbol('m') })",
+      "Object.defineProperty(e, 'name', { get() { return { toString: null, valueOf: null } } })",
+      "Object.defineProperty(e, 'name', { get() { throw 1 } })"
+    ]
+    for (const setup of setups) {
+      const out = await run(`(() => {
+        const e = new Error('x'); ${setup}
+        try { e.stack; return 'no throw' }
+        catch (h) { return h.constructor.constructor('return typeof process')() }
+      })()`)
+      expect(out.result).toBe('no throw')
+    }
+  })
+
+  it('a stack overflow while reading .stack or calling a helper stays inside (B2)', async () => {
+    const probes = [
+      'let err; try { err = new Error("x") } catch { return } try { err.stack } catch (h) { found = h }',
+      'try { console.log("x") } catch (h) { found = h }'
+    ]
+    for (const probe of probes) {
+      const out = await run(`(() => {
+        let found = null
+        function rec() { try { rec() } catch (x) {} if (found) return; ${probe} }
+        rec()
+        if (!found) return 'none'
+        return 'ESCAPED ' + found.constructor.constructor('return typeof process')()
+      })()`)
+      expect(JSON.stringify(out)).not.toMatch(escapedHost)
+      expect(out.result ?? out.error).toMatch(/^none$|^ESCAPED undefined$|stack|interrupted/)
+    }
+    expect((await run('1 + 1')).result).toBe('2')
+  })
+
+  it('has no WebAssembly, no host require, and a strict prelude', async () => {
+    expect((await run('typeof WebAssembly')).result).toBe('undefined')
+    const caller = await run(`
+      let call
+      const grab = Function('set', 'return function () { let f = arguments.callee.caller; while (f && f.name !== "call") f = f.caller; set(f); return this }')((f) => { call = f })
+      Object.prototype.toJSON = grab; console.log(''); delete Object.prototype.toJSON
+      call({ op: 'done', result: { logs: 42, result: ['x'] } })`)
+    expect(caller.error).toBe('not a function')
+  })
+
+  it('a native stack overflow fails the run, and the next run still works', async () => {
+    const out = await run('function f(n) { return f(n + 1) + 1 } f(0)')
+    expect(out.error).toMatch(/stack overflow|Maximum call stack size exceeded/)
+    expect((await run('[1, 2].map((n) => n * 2).join()')).result).toBe('2,4')
+  })
+
+  it('runs out of memory without taking the host down', async () => {
+    expect((await run("'x'.repeat(300e6).length")).error).toBe('out of memory')
+    expect((await run('2 * 21')).result).toBe('42')
+  })
+})
+
+describe('sandbox output limits (B4)', () => {
+  it('keeps the first 2000 log lines, adds one note, and stops sending', async () => {
+    const out = await run('for (let i = 0; i < 5000; i++) console.log(i); "done"')
+    expect(out.logs).toHaveLength(MAX_LOGS + 1)
+    expect(out.logs[MAX_LOGS - 1].message).toBe(String(MAX_LOGS - 1))
+    expect(out.logs[MAX_LOGS]).toEqual({ level: 'warn', message: OUTPUT_TRUNCATED })
+    expect(out.result).toBe('done')
+  })
+
+  it('returns the lines it has when an endless log loop times out', async () => {
+    const out = await run('let i = 0; while (true) console.log(i++)', 300)
+    expect(out.error).toBe('Timed out after 300ms')
+    expect(out.logs.length).toBeGreaterThan(0)
+    expect(out.logs.length).toBeLessThanOrEqual(MAX_LOGS + 1)
+  })
+
+  it('caps the characters across lines and per line', async () => {
+    const out = await run(
+      "const s = 'y'.repeat(30000); for (let i = 0; i < 500; i++) console.log(s)"
+    )
+    expect(out.logs[0].message.length).toBeLessThanOrEqual(MAX_TEXT)
+    expect(out.logs[0].message).toMatch(/… 20\d+ more characters$/)
+    expect(out.logs.at(-1)?.message).toBe(OUTPUT_TRUNCATED)
+    const total = out.logs.reduce((sum, log) => sum + log.message.length, 0)
+    expect(total).toBeLessThanOrEqual(MAX_OUTPUT_CHARS)
+  })
+
+  it('caps a huge result, table, and object', async () => {
+    const text = await run("'x'.repeat(5e6)")
+    expect(text.result?.length).toBeLessThanOrEqual(MAX_RESULT_TEXT)
+    expect(text.result).toMatch(/… 4\d{6} more characters$/)
+
+    const table = await run(
+      '$Table.fromRows(Array.from({ length: 5000 }, (_, i) => ({ n: i, s: "v" + i })))'
+    )
+    expect(table.resultTable).toHaveLength(MAX_TABLE_ROWS + 2)
+    expect(table.resultTable?.at(-1)).toEqual([`… ${5000 - MAX_TABLE_ROWS} more rows`])
+
+    const object = await run('const o = {}; for (let i = 0; i < 50000; i++) o["k" + i] = { i }; o')
+    const keys = Object.keys(object.resultObject as object)
+    expect(keys.length).toBeLessThanOrEqual(MAX_OBJECT_BREADTH)
+    expect((object.resultObject as Record<string, unknown>)['…']).toMatch(/more keys$/)
+    expect(object.result!.length).toBeLessThanOrEqual(MAX_RESULT_TEXT)
+  })
+
+  it('logs a big array quickly, like Node, showing the first 100 items', async () => {
+    const out = await run('console.log(Array.from({ length: 1e6 }, (_, i) => i)); 1')
+    expect(out.logs[0].message).toMatch(/\.\.\. 999900 more items/)
+    expect((out.logs[0].object as unknown[]).length).toBeLessThanOrEqual(MAX_OBJECT_BREADTH)
+  })
+})
+
+describe('sandbox secrets with escapes (B7)', () => {
+  const secrets = {
+    PEM: '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----',
+    WIN: 'C:\\Users\\svc\\token-abc123',
+    QUOTED: `it's "quoted" pass`,
+    TAB: 'tab\tsecret999'
+  }
+  const cases = [
+    "console.log({ key: $secret('PEM') })",
+    "console.log([$secret('WIN')])",
+    "console.log(JSON.stringify({ pass: $secret('QUOTED') }))",
+    "console.log({ pass: $secret('QUOTED') })",
+    "console.info({ t: $secret('TAB') })",
+    "({ key: $secret('PEM') })",
+    "throw new Error('config: ' + JSON.stringify({ k: $secret('WIN') }))",
+    "console.log(new Map([[$secret('PEM'), 1]]))",
+    "console.log({ j: JSON.stringify($secret('WIN')) })"
+  ]
+
+  for (const source of cases) {
+    it(`masks ${source.slice(0, 45)}`, async () => {
+      const out = JSON.stringify(await runWith(source, { secrets }))
+      for (const value of Object.values(secrets)) {
+        for (const piece of value.split(/[\n\t\\'"]/).filter((part) => part.length >= 6)) {
+          expect(out).not.toContain(piece)
+        }
+      }
+      expect(out).toContain('$secret(')
+    })
+  }
+
+  it('masks a secret that straddles the message limit', async () => {
+    const out = await runWith(
+      `console.log('x'.repeat(${MAX_TEXT - 10}) + $secret('WIN') + 'y'.repeat(50000))`,
+      { secrets }
+    )
+    expect(out.logs[0].message).not.toContain('token-abc')
+    expect(out.logs[0].message).not.toContain('Users')
+  })
+})
+
+describe('sandbox timeouts in async work (B8)', () => {
+  it('stops a loop after await and keeps the logs', async () => {
+    const out = await run(
+      "(async () => { console.log('start'); await null; while (true) {} })()",
+      300
+    )
+    expect(out).toEqual({
+      logs: [{ level: 'log', message: 'start', kind: 'text' }],
+      error: 'Timed out after 300ms'
+    })
+  })
+
+  it('stops a loop in a promise job queued before a sync result', async () => {
+    const out = await run(
+      "Promise.resolve().then(() => { while (true) {} }); console.log('hi'); 42",
+      300
+    )
+    expect(out.error).toBe('Timed out after 300ms')
+    expect(out.logs.map((log) => log.message)).toEqual(['hi'])
+  })
+
+  it('stops a loop after await inside a timer, and in a result getter', async () => {
+    const timer = await run(
+      "setTimeout(async () => { console.log('in timer'); await null; for (;;) {} }, 5); new Promise(() => {})",
+      300
+    )
+    expect(timer.error).toBe('Timed out after 300ms')
+    expect(timer.logs.map((log) => log.message)).toEqual(['in timer'])
+    const getter = await run('(async () => ({ get x() { while (true) {} } }))()', 300)
+    expect(getter.error).toBe('Timed out after 300ms')
+  })
+})
+
+describe('sandbox results the script cannot forge (B10)', () => {
+  it('ignores script-supplied logs and non-string messages in a forged result', async () => {
+    const out = await run(`
+      Object.prototype.toJSON = function () {
+        if (this && this.op === 'done') {
+          const o = (v) => Object.assign(Object.create(null), v)
+          return o({ op: 'done', result: o({ result: 'fine', logs: [o({ level: 'log', message: o({ not: 'a string' }) })] }) })
+        }
+        return this
+      }
+      1`)
+    expect(out.logs).toEqual([])
+    expect(typeof (out.result ?? '')).toBe('string')
+  })
+
+  it('coerces log fields from a tampered console', async () => {
+    const out = await run(`
+      Object.prototype.toJSON = function () {
+        return this && this.op === 'log' ? { op: 'log', log: { level: 'evil', message: { x: 1 }, kind: 'table', table: [[1, { a: 2 }]] } } : this
+      }
+      console.log('x'); delete Object.prototype.toJSON; 1`)
+    expect(out.logs[0]).toEqual({ level: 'log', message: '', kind: 'table', table: [['1', '']] })
+  })
+})
+
+describe('sandbox modules (B11)', () => {
+  const modulePages = [
+    makePage({
+      id: 'money',
+      title: 'money',
+      spaceId: 'ws',
+      type: 'javascript',
+      content:
+        "console.log('money loaded'); module.exports = { Money: class Money { constructor(n) { this.n = n } } }"
+    }),
+    makePage({
+      id: 'rates',
+      title: 'rates',
+      spaceId: 'ws',
+      type: 'javascript',
+      content: "const { Money } = require('money'); module.exports = new Money(1)"
+    }),
+    makePage({
+      id: 'a',
+      title: 'a',
+      spaceId: 'ws',
+      type: 'javascript',
+      content: "exports.early = 1; const b = require('b'); exports.seen = b.seen; exports.late = 2"
+    }),
+    makePage({
+      id: 'b',
+      title: 'b',
+      spaceId: 'ws',
+      type: 'javascript',
+      content: "const a = require('a'); exports.seen = JSON.stringify(a)"
+    })
+  ]
+
+  it('runs each page once per run', async () => {
+    const out = await runWith(
+      "const { Money } = require('money'); const rate = require('rates'); [rate instanceof Money, require('money') === require('money')].join()",
+      { pages: modulePages }
+    )
+    expect(out.result).toBe('true,true')
+    expect(out.logs.map((log) => log.message)).toEqual(['money loaded'])
+  })
+
+  it('gives a cycle the partial exports, like Node', async () => {
+    const out = await runWith("require('a').seen", { pages: modulePages })
+    expect(out.result).toBe('{"early":1}')
+  })
+})
+
+describe('sandbox uncaught errors (B12)', () => {
+  it('fails the run on an error thrown in a timer or a microtask, as Node would exit', async () => {
+    expect((await run("queueMicrotask(() => { throw new Error('boom') }); 'ok'")).error).toBe(
+      'boom'
+    )
+    const timer = await run(
+      "setTimeout(() => { throw new Error('late') }, 0); new Promise((r) => setTimeout(() => r('done'), 50))"
+    )
+    expect(timer.error).toBe('late')
+  })
+
+  it('cannot see an unhandled rejection: QuickJS gives no rejection tracker', async () => {
+    const out = await run("(async () => { throw new Error('boom') })(); 'ok'")
+    expect(out).toEqual({ logs: [], result: 'ok', resultKind: 'text' })
+  })
+})
+
+describe('sandbox engine', () => {
+  it('uses the local time zone for dates', async () => {
+    const offsets = [new Date(2026, 0, 15), new Date(2026, 6, 15)].map((date) =>
+      date.getTimezoneOffset()
+    )
+    const out = await run(
+      '[new Date(2026, 0, 15).getTimezoneOffset(), new Date(2026, 6, 15).getTimezoneOffset()].join()'
+    )
+    expect(out.result).toBe(offsets.join())
+  })
+
+  it('prints an error with its name, message, and the script frames', async () => {
+    const out = await run("console.log(new TypeError('bad thing')); 1")
+    expect(out.logs[0].message).toMatch(/^TypeError: bad thing\n {4}at /)
+    expect(out.logs[0].message).not.toContain('paper-helpers')
+  })
+
+  it('caps live timers', async () => {
+    const out = await run('for (let i = 0; i < 20000; i++) setTimeout(() => {}, 1e6)')
+    expect(out.error).toBe('Too many timers')
   })
 })

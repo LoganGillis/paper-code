@@ -6,7 +6,7 @@ const ID = 'virtual:sandbox-prelude'
 const RESOLVED = `\0${ID}`
 const ENTRY = resolve('src/main/sandbox/prelude.ts')
 
-/** Bundles the sandbox prelude into one script that runs inside the vm context. */
+/** Bundles the sandbox prelude into one strict-mode script that runs inside the QuickJS context. */
 export async function buildPrelude(): Promise<{ code: string; inputs: string[] }> {
   const out = await build({
     entryPoints: [ENTRY],
@@ -15,6 +15,7 @@ export async function buildPrelude(): Promise<{ code: string; inputs: string[] }
     format: 'iife',
     platform: 'neutral',
     target: 'es2022',
+    banner: { js: '"use strict";' },
     metafile: true,
     alias: { 'node:util': resolve('src/main/sandbox/inspect.ts') },
     logLevel: 'silent'

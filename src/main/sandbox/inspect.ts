@@ -1,13 +1,19 @@
-// A small `util.inspect` for the script sandbox. It runs inside the vm context, so it must not
-// import anything from Node.
+// A small `util.inspect` for the script sandbox. It runs inside the QuickJS context, so it must
+// not import anything from Node.
+
+import { PRELUDE_FILE } from './protocol'
 
 const custom = Symbol.for('nodejs.util.inspect.custom')
 
 export type InspectOptions = { depth?: number; breakLength?: number; colors?: boolean }
 
-type Seen = { stack: object[] }
+/** `items` counts down the values left to show, so a huge value stays quick to print. */
+type Seen = { stack: object[]; items: number }
 
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/
+const MAX_ITEMS = 100
+const MAX_KEYS = 1000
+const MAX_VALUES = 5000
 
 function quote(text: string): string {
   const mark = text.includes("'") && !text.includes('"') ? '"' : "'"
@@ -17,6 +23,18 @@ function quote(text: string): string {
     .replace(/\t/g, '\\t')
     .replace(new RegExp(mark, 'g'), `\\${mark}`)
   return `${mark}${escaped}${mark}`
+}
+
+/** Node puts the name and message first; QuickJS's `stack` holds only the frames. */
+function errorText(error: Error): string {
+  const head = Error.prototype.toString.call(error)
+  const frames = (typeof error.stack === 'string' ? error.stack : '')
+    .split('\n')
+    .filter(
+      (line) => line.trim() && !line.includes(`(${PRELUDE_FILE}:`) && !line.endsWith('(native)')
+    )
+  if (frames.length === 0) return head
+  return frames[0] === head ? frames.join('\n') : [head, ...frames].join('\n')
 }
 
 function keyText(key: string | symbol): string {
@@ -51,6 +69,7 @@ function wrap(open: string, items: string[], close: string, indent: number, widt
 }
 
 function format(value: unknown, depth: number, indent: number, seen: Seen, width: number): string {
+  seen.items -= 1
   if (value === null) return 'null'
   switch (typeof value) {
     case 'string':
@@ -85,17 +104,13 @@ function format(value: unknown, depth: number, indent: number, seen: Seen, width
     return Number.isNaN(value.getTime()) ? 'Invalid Date' : value.toISOString()
   }
   if (value instanceof RegExp) return String(value)
-  if (value instanceof Error) {
-    return typeof value.stack === 'string' && value.stack
-      ? value.stack
-      : `${value.name}: ${value.message}`
-  }
+  if (value instanceof Error) return errorText(value)
   if (value instanceof Promise) return 'Promise { <pending> }'
   if (value instanceof WeakMap) return 'WeakMap { <items unknown> }'
   if (value instanceof WeakSet) return 'WeakSet { <items unknown> }'
 
   const isArray = Array.isArray(value)
-  if (depth < 0) {
+  if (depth < 0 || seen.items < 0) {
     if (isArray) return '[Array]'
     const name = constructorName(object)
     return `[${name || 'Object'}]`
@@ -104,26 +119,40 @@ function format(value: unknown, depth: number, indent: number, seen: Seen, width
   seen.stack.push(object)
   try {
     const next = (item: unknown): string => format(item, depth - 1, indent + 2, seen, width)
+    const more = (items: string[], total: number): string[] => {
+      if (total > items.length) items.push(`... ${total - items.length} more items`)
+      return items
+    }
     if (value instanceof Map) {
-      const items = [...value].map(([key, item]) => `${next(key)} => ${next(item)}`)
-      return wrap(`Map(${value.size}) {`, items, '}', indent, width)
+      const items: string[] = []
+      for (const [key, item] of value) {
+        if (items.length >= MAX_ITEMS) break
+        items.push(`${next(key)} => ${next(item)}`)
+      }
+      return wrap(`Map(${value.size}) {`, more(items, value.size), '}', indent, width)
     }
     if (value instanceof Set) {
-      return wrap(`Set(${value.size}) {`, [...value].map(next), '}', indent, width)
+      const items: string[] = []
+      for (const item of value) {
+        if (items.length >= MAX_ITEMS) break
+        items.push(next(item))
+      }
+      return wrap(`Set(${value.size}) {`, more(items, value.size), '}', indent, width)
     }
     if (isArray) {
       const list = value as unknown[]
-      const shown = list.slice(0, 100).map(next)
-      if (list.length > 100) shown.push(`... ${list.length - 100} more items`)
-      return wrap('[', shown, ']', indent, width)
+      return wrap('[', more(list.slice(0, MAX_ITEMS).map(next), list.length), ']', indent, width)
     }
     const items: string[] = []
-    for (const key of Reflect.ownKeys(object)) {
+    const keys = Reflect.ownKeys(object)
+    for (const key of keys) {
+      if (items.length >= MAX_KEYS) break
       const descriptor = Object.getOwnPropertyDescriptor(object, key)
       if (!descriptor || !descriptor.enumerable) continue
       if ('value' in descriptor) items.push(`${keyText(key)}: ${next(descriptor.value)}`)
       else items.push(`${keyText(key)}: [Getter${descriptor.set ? '/Setter' : ''}]`)
     }
+    if (items.length >= MAX_KEYS && keys.length > MAX_KEYS) items.push('...')
     const name = constructorName(object)
     const prefix =
       name === null ? '[Object: null prototype] ' : name && name !== 'Object' ? `${name} ` : ''
@@ -136,7 +165,8 @@ function format(value: unknown, depth: number, indent: number, seen: Seen, width
 /** Formats a value the way `console.log` shows it. */
 export function inspect(value: unknown, options: InspectOptions = {}): string {
   try {
-    return format(value, options.depth ?? 2, 0, { stack: [] }, options.breakLength ?? 80)
+    const seen = { stack: [], items: MAX_VALUES }
+    return format(value, options.depth ?? 2, 0, seen, options.breakLength ?? 80)
   } catch (error) {
     return `[Uninspectable: ${error instanceof Error ? error.message : String(error)}]`
   }
