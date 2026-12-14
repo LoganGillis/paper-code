@@ -2,21 +2,41 @@ import { createRequire } from 'node:module'
 import { BrowserWindow, app } from 'electron'
 import { is } from '@electron-toolkit/utils'
 import type { UpdateStatus } from '../shared/api'
+import { readMacSignature } from './mac-signature'
 
 const { autoUpdater } = createRequire(import.meta.url)('electron-updater') as {
   autoUpdater: typeof import('electron-updater').autoUpdater
 }
+
+const RELEASES = 'github.com/LoganGillis/paper-code/releases'
 
 let status: UpdateStatus = {
   state: 'idle',
   currentVersion: app.getVersion()
 }
 
+let beforeInstall: () => Promise<void> = async () => undefined
+
 function emit(): void {
   status = { ...status, currentVersion: app.getVersion() }
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send('paper:update-status', status)
   }
+}
+
+/**
+ * Squirrel.Mac only installs an update signed to satisfy the running app's designated
+ * requirement. For an ad-hoc or unsigned build that is its own hash, so no update can pass.
+ */
+function canInstallUpdates(): boolean {
+  if (process.platform !== 'darwin') return true
+  const signature = readMacSignature(process.execPath)
+  return signature !== 'adhoc' && signature !== 'none'
+}
+
+function check(): void {
+  // Failures also arrive as the `error` event.
+  autoUpdater.checkForUpdates().catch(() => undefined)
 }
 
 export function getUpdateStatus(): UpdateStatus {
@@ -32,30 +52,35 @@ export function checkForUpdates(): void {
     emit()
     return
   }
-  void autoUpdater.checkForUpdates()
+  check()
 }
 
 export function quitAndInstall(): void {
   if (is.dev || status.state !== 'ready') return
-  autoUpdater.quitAndInstall()
+  void beforeInstall().then(() => autoUpdater.quitAndInstall())
 }
 
-export function initUpdates(): void {
+/** `flushSaves` runs before an update restarts the app. */
+export function initUpdates(flushSaves: () => Promise<void>): void {
+  beforeInstall = flushSaves
   status.currentVersion = app.getVersion()
-  autoUpdater.autoDownload = true
-  autoUpdater.autoInstallOnAppQuit = true
+  const selfUpdate = is.dev || canInstallUpdates()
+  autoUpdater.autoDownload = selfUpdate
+  autoUpdater.autoInstallOnAppQuit = selfUpdate
 
   autoUpdater.on('checking-for-update', () => {
     status = { ...status, state: 'checking', error: undefined }
     emit()
   })
   autoUpdater.on('update-available', (info) => {
-    status = {
-      ...status,
-      state: 'available',
-      availableVersion: info.version,
-      error: undefined
-    }
+    status = selfUpdate
+      ? { ...status, state: 'available', availableVersion: info.version, error: undefined }
+      : {
+          ...status,
+          state: 'error',
+          availableVersion: info.version,
+          error: `Paper ${info.version} is available. This Mac build is not signed, so it cannot install updates itself. Download it from ${RELEASES}.`
+        }
     emit()
   })
   autoUpdater.on('update-not-available', () => {
@@ -90,8 +115,6 @@ export function initUpdates(): void {
   })
 
   if (!is.dev) {
-    setTimeout(() => {
-      void autoUpdater.checkForUpdates()
-    }, 4000)
+    setTimeout(check, 4000)
   }
 }

@@ -4,16 +4,6 @@ import { is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { openExternalSafely } from './external'
 
-function sameDocument(current: string, next: string): boolean {
-  try {
-    const a = new URL(current)
-    const b = new URL(next)
-    return a.origin === b.origin && a.pathname === b.pathname
-  } catch {
-    return false
-  }
-}
-
 export function createPaperWindow(options: {
   title: string
   width: number
@@ -58,8 +48,9 @@ export function createPaperWindow(options: {
     return { action: 'deny' }
   })
 
+  // Paper is a single page: nothing may navigate a window away from it. Vite reloads it in dev.
   win.webContents.on('will-navigate', (event, url) => {
-    if (sameDocument(win.webContents.getURL(), url)) return
+    if (is.dev && url === win.webContents.getURL()) return
     event.preventDefault()
     openExternalSafely(url)
   })
