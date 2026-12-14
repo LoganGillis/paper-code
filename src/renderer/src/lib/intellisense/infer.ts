@@ -231,6 +231,7 @@ const moduleCache = new Map<string, { version: number; source: string; exports: 
 const MAX_STEPS = 40_000
 const MAX_DEPTH = 80
 const MAX_MODULE_DEPTH = 3
+const MAX_CALL_SITES = 4
 
 /** Types for one version of one script. Every answer is memoised; nothing here throws. */
 export class Analysis {
@@ -238,6 +239,8 @@ export class Analysis {
   private root: Scope = { parent: null, vars: new Map(), fn: true }
   private assignments = new Map<string, Node[]>()
   private typeDefs = new Map<string, Node>()
+  /** Calls of a plain name, `total(row)`, for typing a function's parameters. */
+  private calls = new Map<string, Node[]>()
   private memo = new Map<string, Shape>()
   private busy = new Set<string>()
   private steps = 0
@@ -289,6 +292,14 @@ export class Analysis {
         }
         if (name === 'VariableDefinition') {
           this.declare(ref.node, stack)
+        } else if (name === 'CallExpression') {
+          const callee = ref.node.firstChild
+          if (callee?.name === 'VariableName') {
+            const called = this.text(callee)
+            const list = this.calls.get(called)
+            if (list) list.push(ref.node)
+            else this.calls.set(called, [ref.node])
+          }
         } else if (name === 'PatternProperty') {
           const node = ref.node
           const first = node.firstChild
@@ -615,7 +626,29 @@ export class Analysis {
       const fallback = this.typeOf(nextExpression(next))
       if (fallback.t !== 'unknown') return fallback
     }
-    return annotation ? this.annotationShape(annotation) : UNKNOWN
+    return annotation ? this.annotationShape(annotation) : this.passedShape(fn, index)
+  }
+
+  /** What the script's own calls pass to parameter `index` of a function it declares. */
+  private passedShape(fn: Node, index: number): Shape {
+    let named: Node | null = null
+    if (fn.name === 'FunctionDeclaration') named = fn.getChild('VariableDefinition')
+    else if (fn.parent?.name === 'VariableDeclaration' && fn.prevSibling?.name === 'Equals') {
+      named = fn.prevSibling.prevSibling
+      if (named?.name === 'TypeAnnotation') named = named.prevSibling
+    }
+    if (named?.name !== 'VariableDefinition') return UNKNOWN
+    const name = this.text(named)
+    for (const call of (this.calls.get(name) ?? []).slice(0, MAX_CALL_SITES)) {
+      // A call from inside the function says nothing new, and would recurse.
+      if (call.from >= fn.from && call.to <= fn.to) continue
+      if (this.definition(name, call)?.from !== named.from) continue
+      const arg = expressions(call.getChild('ArgList') ?? call)[index]
+      if (!arg || arg.prevSibling?.name === 'Spread') continue
+      const shape = this.typeOf(arg)
+      if (shape.t !== 'unknown') return shape
+    }
+    return UNKNOWN
   }
 
   /** What a callback's parameter receives, from the call the callback is passed to. */
