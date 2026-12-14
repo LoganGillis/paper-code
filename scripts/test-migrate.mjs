@@ -13,6 +13,7 @@ const result = spawnSync(
     'src/main/db-lock.test.ts',
     'src/main/procedures.test.ts',
     'src/main/transfer.test.ts',
+    'src/main/page-files.test.ts',
     'src/main/seed.test.ts'
   ],
   {

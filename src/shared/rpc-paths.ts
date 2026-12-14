@@ -9,6 +9,8 @@ export type RpcPath = {
 export const RPC_PATHS = [
   'app.getConfig',
   'app.pickCsv',
+  'app.pickFiles',
+  'app.exportPage',
   'app.getUpdateStatus',
   'app.checkForUpdates',
   'app.quitAndInstall',

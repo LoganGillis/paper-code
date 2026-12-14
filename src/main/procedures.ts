@@ -13,6 +13,8 @@ import { isSecretEncryptionAvailable, sealSecret } from './secrets'
 import { relinkPages } from './page-links'
 import { allSecretValues, buildRunSecrets, explainLockedSecrets, redactAll } from './run-secrets'
 import { MAX_PAGE_FILE_BYTES, readTextFile } from './safe-path'
+import { exportPage, pickImportFiles } from './page-files'
+import { PAGE_FORMAT_IDS } from '../shared/page-formats'
 import {
   defaultColorForPage,
   defaultIconForPage,
@@ -459,6 +461,13 @@ export const procedures: AppApi = {
         content: await readTextFile(filePath, MAX_PAGE_FILE_BYTES),
         type: /\.json$/i.test(filePath) ? ('json' as const) : ('csv' as const)
       }
+    },
+    pickFiles: async () => pickImportFiles(),
+    exportPage: async (input) => {
+      const data = z
+        .object({ id: z.string().min(1), format: z.enum(PAGE_FORMAT_IDS).optional() })
+        .parse(input)
+      return exportPage(data.id, data.format)
     }
   },
   spaces: {
