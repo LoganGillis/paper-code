@@ -68,7 +68,9 @@ const space = z.object({
 export const backupSchema = z.object({
   version: z.literal(1),
   exportedAt: z.string().optional(),
-  spaces: z.array(space)
+  spaces: z.array(space),
+  /** Image data URLs by SHA-256, for the `paper-image:` references in version content. */
+  images: z.record(z.string(), z.string()).catch({}).optional()
 })
 
 export type Backup = z.infer<typeof backupSchema>

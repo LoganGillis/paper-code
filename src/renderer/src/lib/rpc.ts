@@ -54,6 +54,7 @@ export const api: AppApi = {
     convert: (input) => invoke('pages.convert', input),
     move: (input) => invoke('pages.move', input),
     listVersions: (input) => invoke('pages.listVersions', input),
+    getVersion: (input) => invoke('pages.getVersion', input),
     restoreVersion: (input) => invoke('pages.restoreVersion', input),
     snapshot: (input) => invoke('pages.snapshot', input),
     listRuns: (input) => invoke('pages.listRuns', input)

@@ -174,7 +174,9 @@ test('C3: typing makes one version per pause, ⌘S adds one, and history is thin
   assert.equal(left[0].content, doc())
   const listed = await p.pages.listVersions({ id: page.id })
   assert.equal(listed.length, 120)
-  assert.equal(listed[0].content, doc())
+  assert.equal(listed[0].size, doc().length)
+  assert.ok(!('content' in listed[0]), 'the list carries no content')
+  assert.equal((await p.pages.getVersion({ id: page.id, versionId: listed[0].id })).content, doc())
   assert.ok(Date.now() - Date.parse(listed.at(-1)!.createdAt) > 3 * 24 * 60 * minute)
 })
 

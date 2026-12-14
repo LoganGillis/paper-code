@@ -24,6 +24,8 @@ import {
 
 const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), '../../prisma/migrations')
 const trashId = '20260819120000_trash_lock_history'
+// A 0.1.3 database has nothing newer than the trash migration.
+const inLegacy = (id: string): boolean => id <= trashId
 const repairId = '20261214120000_repair_cross_space_folders'
 
 function migrationIds(): string[] {
@@ -74,7 +76,7 @@ test('a 0.1.3 database missing deletedAt is repaired and readable by Prisma', as
   try {
     const db = openMigrated(databasePath)
     for (const id of readdirSync(migrationsDir)
-      .filter((name) => name !== 'migration_lock.toml')
+      .filter((name) => name !== 'migration_lock.toml' && inLegacy(name))
       .sort()) {
       if (id === trashId) applyBroken(db, id)
       else applyWholeFile(db, id)
@@ -117,7 +119,7 @@ test('repair adds deletedAt when the migration directory is missing', () => {
   try {
     const db = openMigrated(databasePath)
     for (const id of readdirSync(migrationsDir)
-      .filter((name) => name !== 'migration_lock.toml')
+      .filter((name) => name !== 'migration_lock.toml' && inLegacy(name))
       .sort()) {
       if (id === trashId) applyBroken(db, id)
       else applyWholeFile(db, id)
@@ -151,7 +153,7 @@ test('CRLF migration files still add deletedAt', () => {
 
     const db = openMigrated(databasePath)
     for (const id of readdirSync(migrationsDir)
-      .filter((name) => name !== 'migration_lock.toml')
+      .filter((name) => name !== 'migration_lock.toml' && inLegacy(name))
       .sort()) {
       if (id === trashId) applyBroken(db, id)
       else applyWholeFile(db, id)

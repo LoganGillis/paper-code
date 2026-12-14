@@ -179,6 +179,23 @@ function ensureSchema(db: Database.Database): void {
     db.exec(
       `CREATE INDEX IF NOT EXISTS "PageVersion_pageId_createdAt_idx" ON "PageVersion"("pageId", "createdAt")`
     )
+    addColumn(db, 'PageVersion', 'size', `"size" INTEGER NOT NULL DEFAULT 0`)
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS "ImageBlob" (
+        "hash" TEXT NOT NULL PRIMARY KEY,
+        "data" TEXT NOT NULL,
+        "size" INTEGER NOT NULL,
+        "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS "VersionImage" (
+        "versionId" TEXT NOT NULL,
+        "hash" TEXT NOT NULL,
+        PRIMARY KEY ("versionId", "hash"),
+        CONSTRAINT "VersionImage_versionId_fkey" FOREIGN KEY ("versionId") REFERENCES "PageVersion" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
+        CONSTRAINT "VersionImage_hash_fkey" FOREIGN KEY ("hash") REFERENCES "ImageBlob" ("hash") ON DELETE CASCADE ON UPDATE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS "VersionImage_hash_idx" ON "VersionImage"("hash");
+    `)
   }
   if (tableExists(db, 'RunRecord')) {
     db.exec(

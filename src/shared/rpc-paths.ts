@@ -41,6 +41,7 @@ export const RPC_PATHS = [
   'pages.purge',
   'pages.move',
   'pages.listVersions',
+  'pages.getVersion',
   'pages.restoreVersion',
   'pages.snapshot',
   'pages.listRuns',
