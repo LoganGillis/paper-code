@@ -12,11 +12,14 @@ import {
 } from '@/components/ui/dropdown-menu'
 import {
   CHART_KINDS,
+  axisLabels,
   buildPoints,
+  chartScale,
   defaultChartSpec,
   formatTick,
   inspectColumns,
-  niceCeil,
+  scaleFraction,
+  type ChartColumn as ColumnInfo,
   type ChartKind,
   type ChartSpec
 } from '@/lib/chart-data'
@@ -115,7 +118,12 @@ export function CsvChart({
             Pick a category and a number column to draw a chart.
           </p>
         ) : (
-          <ChartCanvas points={points} kind={resolved.kind} height={height} />
+          <ChartCanvas
+            points={points}
+            kind={resolved.kind}
+            xKind={columns.find((column) => column.name === resolved.x)?.kind ?? 'text'}
+            height={height}
+          />
         )}
       </div>
     </div>
@@ -159,10 +167,12 @@ function ColumnPick({
 function ChartCanvas({
   points,
   kind,
+  xKind,
   height
 }: {
   points: { label: string; value: number }[]
   kind: ChartKind
+  xKind: ColumnInfo['kind']
   height: number
 }): React.JSX.Element {
   const [hover, setHover] = useState<number | null>(null)
@@ -170,8 +180,15 @@ function ChartCanvas({
   const pad = { top: 16, right: 12, bottom: 32, left: 44 }
   const innerW = width - pad.left - pad.right
   const innerH = height - pad.top - pad.bottom
-  const max = niceCeil(Math.max(...points.map((point) => point.value), 0))
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map((part) => part * max)
+  const scale = useMemo(() => chartScale(points.map((point) => point.value)), [points])
+  const labels = useMemo(
+    () =>
+      axisLabels(
+        points.map((point) => point.label),
+        xKind
+      ),
+    [points, xKind]
+  )
   const step = Math.max(1, Math.ceil(points.length / 7))
 
   const xAt = (index: number): number => {
@@ -183,12 +200,13 @@ function ChartCanvas({
     return pad.left + (index / (points.length - 1)) * innerW
   }
 
-  const yAt = (value: number): number => pad.top + innerH - (value / max) * innerH
+  const yAt = (value: number): number => pad.top + innerH - scaleFraction(scale, value) * innerH
+  const zeroY = yAt(0)
 
   const line = points
     .map((point, index) => `${index === 0 ? 'M' : 'L'} ${xAt(index)} ${yAt(point.value)}`)
     .join(' ')
-  const area = `${line} L ${xAt(points.length - 1)} ${pad.top + innerH} L ${xAt(0)} ${pad.top + innerH} Z`
+  const area = `${line} L ${xAt(points.length - 1)} ${zeroY} L ${xAt(0)} ${zeroY} Z`
   const barW = Math.max(4, Math.min(36, (innerW / points.length) * 0.62))
   const active = hover !== null ? points[hover] : null
 
@@ -201,7 +219,7 @@ function ChartCanvas({
         aria-label="Chart"
         onMouseLeave={() => setHover(null)}
       >
-        {ticks.map((tick) => (
+        {scale.ticks.map((tick) => (
           <g key={tick}>
             <line
               x1={pad.left}
@@ -209,7 +227,7 @@ function ChartCanvas({
               y1={yAt(tick)}
               y2={yAt(tick)}
               stroke="currentColor"
-              className="text-border/70"
+              className={tick === 0 && scale.min < 0 ? 'text-border' : 'text-border/70'}
               strokeWidth="1"
             />
             <text
@@ -219,7 +237,7 @@ function ChartCanvas({
               className="fill-muted-foreground"
               fontSize="10"
             >
-              {formatTick(tick)}
+              {formatTick(tick, scale.step)}
             </text>
           </g>
         ))}
@@ -234,7 +252,7 @@ function ChartCanvas({
               className="fill-muted-foreground"
               fontSize="10"
             >
-              {point.label.length > 10 ? `${point.label.slice(0, 9)}…` : point.label}
+              {labels[index]}
             </text>
           ) : null
         )}
@@ -255,9 +273,9 @@ function ChartCanvas({
               <rect
                 key={`${point.label}-${index}`}
                 x={xAt(index) - barW / 2}
-                y={yAt(point.value)}
+                y={Math.min(yAt(point.value), zeroY)}
                 width={barW}
-                height={Math.max(0, pad.top + innerH - yAt(point.value))}
+                height={Math.abs(zeroY - yAt(point.value))}
                 rx="3"
                 fill="var(--page-accent)"
                 fillOpacity={hover === index ? 0.92 : 0.78}

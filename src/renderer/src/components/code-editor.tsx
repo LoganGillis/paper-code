@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { transform } from 'sucrase'
 import CodeMirror from '@uiw/react-codemirror'
 import { javascript } from '@codemirror/lang-javascript'
@@ -6,8 +6,11 @@ import { json } from '@codemirror/lang-json'
 import { EditorView, keymap } from '@codemirror/view'
 import { Prec } from '@codemirror/state'
 import { definitionAt, importSpecAt, renameAt } from '@shared/js-refs'
+import { resolvePage } from '@shared/helpers/csv'
 import { jsonErrorAt } from '@shared/json-text'
 import { linter, lintGutter, type Diagnostic } from '@codemirror/lint'
+import { errorText, showError } from '@/lib/notify'
+import { pagePool, pageSpecs, sourcePage, specTypes, type PageSpecs } from '@/lib/page-specs'
 import { createPaperAutocomplete } from '@/lib/paper-completions'
 import { useWorkspace } from '@/lib/workspace'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
@@ -41,6 +44,20 @@ function paperHighlight(dark: boolean, accent: string): HighlightStyle {
 }
 
 const runHandlers = new WeakMap<EditorView, () => void>()
+const navHandlers = new WeakMap<EditorView, (view: EditorView, pos: number) => void>()
+
+// ⌘-click (Ctrl-click) opens the page a string names, or jumps to a definition.
+const navClick = EditorView.domEventHandlers({
+  mousedown(event, view) {
+    if (event.button !== 0 || !(event.metaKey || event.ctrlKey)) return false
+    const navigate = navHandlers.get(view)
+    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
+    if (!navigate || pos == null) return false
+    event.preventDefault()
+    navigate(view, pos)
+    return true
+  }
+})
 
 const runKeymap = Prec.highest(
   keymap.of([
@@ -151,6 +168,8 @@ export function CodeEditor({
   restoreFocus = false,
   compact = false,
   readOnly = false,
+  pageId: pageIdProp,
+  spaceId: spaceIdProp,
   onFormat,
   onEditorView
 }: {
@@ -163,37 +182,27 @@ export function CodeEditor({
   restoreFocus?: boolean
   compact?: boolean
   readOnly?: boolean
+  /** The page the script runs as; page names resolve from here. Defaults to the open page. */
+  pageId?: string
+  spaceId?: string
   /** Shown as Format in the JSON context menu. */
   onFormat?: () => void
   onEditorView?: (view: EditorView | null) => void
 }): React.JSX.Element {
   const { theme } = useTheme()
   const dark = theme === 'dark'
-  const { trees, selectPage } = useWorkspace()
-  const pageTitles = useMemo(() => {
-    const csv: string[] = []
-    const jsonTitles: string[] = []
-    const walk = (folders: import('@shared/api').FolderNode[]): void => {
-      for (const folder of folders) {
-        for (const item of folder.pages) {
-          if (item.type === 'csv') csv.push(item.title)
-          if (item.type === 'json') jsonTitles.push(item.title)
-        }
-        walk(folder.folders)
-      }
-    }
-    for (const tree of Object.values(trees)) {
-      for (const item of tree.pages) {
-        if (item.type === 'csv') csv.push(item.title)
-        if (item.type === 'json') jsonTitles.push(item.title)
-      }
-      walk(tree.folders)
-    }
-    return {
-      csv: [...new Set(csv)].sort((a, b) => a.localeCompare(b)),
-      json: [...new Set(jsonTitles)].sort((a, b) => a.localeCompare(b))
-    }
-  }, [trees])
+  const { trees, selectPage, page: openPage, pagesById, spaceId: openSpaceId } = useWorkspace()
+  const pageId = pageIdProp ?? openPage?.id ?? ''
+  const ownPage = pageId ? pagesById[pageId] : undefined
+  const spaceId = spaceIdProp ?? ownPage?.spaceId ?? openPage?.spaceId ?? openSpaceId ?? ''
+  const pool = useMemo(() => pagePool(trees), [trees])
+  const from = useMemo(
+    () => sourcePage(pool, pageId, spaceId, ownPage?.folderId ?? null),
+    [ownPage?.folderId, pageId, pool, spaceId]
+  )
+  // Keyed by value so a tree refresh that changes no name does not rebuild the editor's extensions.
+  const specsKey = useMemo(() => JSON.stringify(pageSpecs(pool, from)), [from, pool])
+  const specs = useMemo(() => JSON.parse(specsKey) as PageSpecs, [specsKey])
   const [view, setView] = useState<EditorView | null>(null)
   const syntaxError = useMemo(() => {
     if (language === 'json') {
@@ -232,27 +241,24 @@ export function CodeEditor({
     }
   }, [onRun, view])
 
-  const navRef = useRef<(view: EditorView, pos: number) => void>(() => undefined)
-  useEffect(() => {
-    navRef.current = (editor, pos) => {
+  const navigate = useCallback(
+    (editor: EditorView, pos: number): void => {
       const source = editor.state.doc.toString()
       const spec = language === 'json' ? null : importSpecAt(source, pos)
       if (spec) {
-        const stem = spec.replace(/\.(json|csv|js|ts)$/i, '')
-        for (const [spaceId, tree] of Object.entries(trees)) {
-          const stack = [
-            ...tree.pages,
-            ...tree.folders.flatMap(function walk(
-              folder: (typeof tree.folders)[number]
-            ): typeof tree.pages {
-              return [...folder.pages, ...folder.folders.flatMap(walk)]
-            })
-          ]
-          const hit = stack.find((item) => item.title === spec || item.title === stem)
+        // Same rules as a run: same space first, `Space/Title` elsewhere, ambiguity is an error.
+        try {
+          const hit = resolvePage(spec, from, pool.pages, pool.spaces, {
+            types: specTypes(source, pos),
+            folders: pool.folders
+          })
           if (hit) {
-            void selectPage(hit.id, spaceId)
+            void selectPage(hit.id, hit.spaceId)
             return
           }
+        } catch (cause) {
+          showError(errorText(cause, 'Could not open that page'))
+          return
         }
       }
       const target = definitionAt(source, pos)
@@ -262,25 +268,25 @@ export function CodeEditor({
         scrollIntoView: true
       })
       editor.focus()
+    },
+    [from, language, pool, selectPage]
+  )
+
+  useEffect(() => {
+    if (!view) return
+    navHandlers.set(view, navigate)
+    return () => {
+      navHandlers.delete(view)
     }
-  }, [language, selectPage, trees])
+  }, [navigate, view])
 
   const extensions = useMemo(
     () => [
       ...(language === 'json'
         ? [json(), ...jsonLint]
         : [javascript({ typescript: language === 'typescript', jsx: false })]),
-      ...(language === 'json' ? [] : createPaperAutocomplete(pageTitles.csv, pageTitles.json)),
-      EditorView.domEventHandlers({
-        mousedown(event, editor) {
-          if (event.button !== 0 || !(event.metaKey || event.ctrlKey)) return false
-          const pos = editor.posAtCoords({ x: event.clientX, y: event.clientY })
-          if (pos == null) return false
-          event.preventDefault()
-          navRef.current(editor, pos)
-          return true
-        }
-      }),
+      ...(language === 'json' ? [] : createPaperAutocomplete(specs)),
+      navClick,
       runKeymap,
       search({
         top: true,
@@ -292,7 +298,7 @@ export function CodeEditor({
       paperTheme(dark, ICON_ACCENT[accent]),
       syntaxHighlighting(paperHighlight(dark, ICON_ACCENT[accent]))
     ],
-    [accent, dark, language, pageTitles.csv, pageTitles.json]
+    [accent, dark, language, specs]
   )
 
   useEffect(() => {
@@ -312,7 +318,8 @@ export function CodeEditor({
         return
       }
       if (compact) return
-      if (event.key.toLowerCase() === 'f' || event.key.toLowerCase() === 'h') {
+      const key = event.key.toLowerCase()
+      if (key === 'f' || (key === 'h' && !readOnly)) {
         event.preventDefault()
         if (view) {
           const selected = view.state.sliceDoc(
@@ -322,12 +329,12 @@ export function CodeEditor({
           if (selected && !selected.includes('\n')) setQuery(selected)
         }
         setFindOpen(true)
-        setReplaceMode(event.key.toLowerCase() === 'h')
+        setReplaceMode(key === 'h')
       }
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [active, compact, onRun, view])
+  }, [active, compact, onRun, readOnly, view])
 
   return (
     <div
@@ -344,7 +351,8 @@ export function CodeEditor({
         <FindBar
           view={view}
           open={findOpen}
-          replaceMode={replaceMode}
+          readOnly={readOnly}
+          replaceMode={replaceMode && !readOnly}
           query={query}
           replace={replace}
           onQuery={setQuery}
@@ -383,7 +391,7 @@ export function CodeEditor({
             type="button"
             className="block w-full rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-accent"
             onClick={() => {
-              if (view) navRef.current(view, menu.pos)
+              if (view) navigate(view, menu.pos)
               setMenu(null)
             }}
           >
@@ -430,6 +438,7 @@ export function CodeEditor({
         height={compact ? 'auto' : '100%'}
         className={compact ? 'min-h-[8.5rem]' : 'h-full min-h-0'}
         editable={!readOnly}
+        readOnly={readOnly}
         basicSetup={{
           foldGutter: true,
           highlightActiveLineGutter: false,

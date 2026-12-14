@@ -8,12 +8,12 @@ import { displayTitle } from '@shared/titles'
 import { CsvEditor } from '@/components/csv-editor'
 import { IconBadge } from '@/components/icon-picker'
 import { PagePickList } from '@/components/page-picker'
-import { filterPageHits } from '@/lib/pages'
+import { filterPageHits, findPageHit } from '@/lib/pages'
 import { TypeBadge } from '@/components/type-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { errorText, showError } from '@/lib/notify'
 import { api } from '@/lib/rpc'
-import { findPageHit } from '@/lib/pages'
 import { wantsNewTab } from '@/lib/platform'
 import { useWorkspace } from '@/lib/workspace'
 
@@ -66,7 +66,8 @@ function CsvEmbedView({ node, updateAttributes, editor }: ReactNodeViewProps): R
       .catch(() => setLoaded(null))
   }, [cached, pageId])
 
-  const locked = !canEdit || isGuideDataPageId(pageId)
+  const locked =
+    !canEdit || isGuideDataPageId(pageId) || Boolean(full?.locked) || Boolean(hit?.page.locked)
 
   return (
     <NodeViewWrapper className="paper-csv-embed my-4 overflow-hidden rounded-lg border border-border/70">
@@ -125,7 +126,9 @@ function CsvEmbedView({ node, updateAttributes, editor }: ReactNodeViewProps): R
                 readOnly={locked}
                 onChange={(next) => {
                   if (locked) return
-                  void savePageContent(pageId, next)
+                  savePageContent(pageId, next).catch((cause) =>
+                    showError(errorText(cause, 'Could not save the table'))
+                  )
                 }}
               />
             </div>

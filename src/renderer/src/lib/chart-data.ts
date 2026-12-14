@@ -84,11 +84,9 @@ export function buildPoints(grid: string[][], xName: string, yName: string): Cha
     grouped.set(label, { value: (prev?.value ?? 0) + value, sort: prev?.sort ?? sort })
   }
 
-  const points = [...grouped.entries()].map(([label, item]) => ({
-    label,
-    value: item.value,
-    sort: item.sort
-  }))
+  const points = [...grouped.entries()]
+    .filter(([, item]) => Number.isFinite(item.value))
+    .map(([label, item]) => ({ label, value: item.value, sort: item.sort }))
   if (x.kind === 'date' || x.kind === 'number') {
     points.sort((a, b) => a.sort - b.sort)
   }
@@ -96,23 +94,93 @@ export function buildPoints(grid: string[][], xName: string, yName: string): Cha
 }
 
 export function niceCeil(value: number): number {
-  if (value <= 0) return 1
+  if (!(value > 0) || !Number.isFinite(value)) return 1
   const exp = 10 ** Math.floor(Math.log10(value))
   const n = value / exp
   const nice = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10
   return nice * exp
 }
 
-export function formatTick(value: number): string {
-  const abs = Math.abs(value)
-  if (abs >= 1_000_000) return `${trimFloat(value / 1_000_000)}m`
-  if (abs >= 1000) return `${trimFloat(value / 1000)}k`
-  return trimFloat(value)
+export type ChartScale = { min: number; max: number; step: number; ticks: number[] }
+
+/**
+ * A y scale that always includes zero, so negative values hang below the zero line, with about
+ * `count` steps of 1, 2, or 5 × 10ⁿ. Values that are not finite are ignored.
+ */
+export function chartScale(values: number[], count = 4): ChartScale {
+  const finite = values.filter((value) => Number.isFinite(value))
+  const lo = Math.min(0, ...finite)
+  let hi = Math.max(0, ...finite)
+  if (lo === hi) hi = 1
+  const span = hi - lo
+  if (!Number.isFinite(span)) return { min: lo, max: hi, step: hi / 2 - lo / 2, ticks: [lo, 0, hi] }
+  const step = niceCeil(span / count)
+  // The epsilon keeps 0.2 / 0.05 = 4.000000000000001 from adding a whole extra step.
+  const min = Math.floor(lo / step + 1e-9) * step
+  const max = Math.ceil(hi / step - 1e-9) * step
+  const ticks: number[] = []
+  for (let index = 0; index <= Math.round((max - min) / step); index += 1) {
+    ticks.push(Number((min + index * step).toPrecision(12)))
+  }
+  return { min: ticks[0] ?? min, max: ticks[ticks.length - 1] ?? max, step, ticks }
 }
 
-function trimFloat(value: number): string {
-  if (Number.isInteger(value)) return String(value)
-  return value.toFixed(Math.abs(value) >= 10 ? 1 : 2).replace(/\.0+$/, '')
+/** Where `value` sits between `min` (0) and `max` (1), without overflowing on huge ranges. */
+export function scaleFraction(scale: ChartScale, value: number): number {
+  const span = scale.max / 2 - scale.min / 2
+  return span > 0 ? (value / 2 - scale.min / 2) / span : 0
+}
+
+const SUFFIXES: Array<[number, string]> = [
+  [1e12, 't'],
+  [1e9, 'b'],
+  [1e6, 'm'],
+  [1e3, 'k']
+]
+
+/**
+ * A short number label. With the tick `step`, enough decimals to tell neighbouring ticks apart
+ * (0.001, 0.002); without it, up to four significant digits.
+ */
+export function formatTick(value: number, step = 0): string {
+  if (!Number.isFinite(value)) return '–'
+  if (value === 0) return '0'
+  const abs = Math.abs(value)
+  const [size, suffix] = SUFFIXES.find(([limit]) => abs >= limit) ?? [1, '']
+  const scaled = value / size
+  if (step > 0 && Number.isFinite(step)) {
+    const decimals = Math.min(12, Math.max(0, -Math.floor(Math.log10(step / size) + 1e-9)))
+    return `${Number(scaled.toFixed(decimals))}${suffix}`
+  }
+  return `${Number(scaled.toPrecision(4))}${suffix}`
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const DATE_PARTS = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/
+const MAX_LABEL = 12
+
+/**
+ * Axis labels short enough to read. Dates drop what every label shares: the year (`Mar 2`), or
+ * the day when all fall on one (`14:30`). Other labels are cut with an ellipsis.
+ */
+export function axisLabels(labels: string[], kind: ChartColumn['kind']): string[] {
+  const parts = kind === 'date' ? labels.map((label) => DATE_PARTS.exec(label.trim())) : []
+  if (parts.length > 0 && parts.every(Boolean)) {
+    const dates = parts as RegExpExecArray[]
+    const years = new Set(dates.map((part) => part[1]))
+    const days = new Set(dates.map((part) => `${part[1]}-${part[2]}-${part[3]}`))
+    const timed = dates.some((part) => part[4] !== undefined && `${part[4]}:${part[5]}` !== '00:00')
+    return dates.map((part) => {
+      const time = part[4] === undefined ? '' : `${part[4]}:${part[5]}`
+      if (timed && days.size === 1 && time) return time
+      if (years.size > 1) return `${part[1]}-${part[2]}-${part[3]}`
+      const day = `${MONTHS[Number(part[2]) - 1] ?? part[2]} ${Number(part[3])}`
+      return timed && time ? `${day} ${time}` : day
+    })
+  }
+  return labels.map((label) =>
+    label.length > MAX_LABEL ? `${label.slice(0, MAX_LABEL - 1)}…` : label
+  )
 }
 
 export function loadChartSpec(pageId: string): ChartSpec | null {
