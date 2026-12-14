@@ -62,6 +62,10 @@ export function TreeFocusProvider({ children }: { children: React.ReactNode }): 
   const [focusKey, setFocusKey] = useState<string | null>(null)
   const [clip, setClip] = useState<TreeClip | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
+  const renamingRef = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    renamingRef.current = renaming
+  }, [renaming])
   const container = useRef<HTMLDivElement>(null)
   const owns = useRef(false)
   const typed = useRef({ text: '', at: 0 })
@@ -80,29 +84,58 @@ export function TreeFocusProvider({ children }: { children: React.ReactNode }): 
   const rowsRef = useRef(rows)
   const previous = useRef(rows)
   const focusRef = useRef<string | null>(null)
+  /** The row an undo or redo brought back, focused once the tree shows it. */
+  const awaited = useRef<string | null>(null)
 
-  const focusRow = useCallback((key: string, move = false) => {
-    focusRef.current = key
-    setFocusKey(key)
-    if (!move) return
-    owns.current = true
-    // The row may only exist after this render, e.g. a pasted copy.
-    requestAnimationFrame(() => {
-      const element = rowElement(container.current, key)
-      if (!element) return
-      element.focus()
-      element.scrollIntoView({ block: 'nearest' })
-    })
+  /** A row to focus as soon as it is rendered, e.g. a pasted copy. */
+  const pending = useRef<string | null>(null)
+
+  const focusPending = useCallback((): void => {
+    const key = pending.current
+    const element = key ? rowElement(container.current, key) : null
+    if (!element) return
+    pending.current = null
+    // A rename field in that row already has focus.
+    if (element.contains(document.activeElement)) return
+    element.focus()
+    element.scrollIntoView({ block: 'nearest' })
   }, [])
+
+  const focusRow = useCallback(
+    (key: string, move = false) => {
+      focusRef.current = key
+      setFocusKey(key)
+      if (!move) return
+      owns.current = true
+      pending.current = key
+      focusPending()
+      window.setTimeout(() => {
+        if (pending.current === key) pending.current = null
+      }, 2000)
+    },
+    [focusPending]
+  )
+
+  useLayoutEffect(() => {
+    if (pending.current) focusPending()
+  })
 
   // Keeps focus on the tree when its row is rebuilt or removed under it.
   useLayoutEffect(() => {
     const before = previous.current
     previous.current = rows
     rowsRef.current = rows
+    const wanted = awaited.current
+    awaited.current = null
+    if (wanted && rows.some((row) => row.key === wanted)) {
+      focusRow(wanted, true)
+      return
+    }
     const key = focusRef.current
     if (!key) return
     const present = rows.some((row) => row.key === key)
+    // A row asked for before it shows, e.g. one an undo brings back, is waited for.
+    if (!present && !before.some((row) => row.key === key)) return
     const next = present ? key : fallbackRow(before, rows, key)
     if (!next) return
     if (next !== key) {
@@ -113,7 +146,7 @@ export function TreeFocusProvider({ children }: { children: React.ReactNode }): 
     const active = document.activeElement
     if (active && active !== document.body && active.isConnected) return
     rowElement(container.current, next)?.focus()
-  }, [rows])
+  }, [focusRow, rows])
 
   const setFolderOpen = useCallback((id: string, open: boolean) => {
     setCollapsed((current) => {
@@ -172,8 +205,9 @@ export function TreeFocusProvider({ children }: { children: React.ReactNode }): 
         confirmLabel: 'Delete forever'
       })
       if (ok) await ws.purgePage(row.id)
+      focusRow(row.key, true)
     },
-    [confirm, view, ws]
+    [confirm, focusRow, view, ws]
   )
 
   const paste = useCallback(
@@ -189,6 +223,7 @@ export function TreeFocusProvider({ children }: { children: React.ReactNode }): 
         if (clip.mode === 'cut' && !place.reason) setClip(null)
         return
       }
+      if (place.parent) setFolderOpen(place.parent, true)
       if (clip.mode === 'copy') {
         const copy =
           clip.kind === 'page'
@@ -203,7 +238,6 @@ export function TreeFocusProvider({ children }: { children: React.ReactNode }): 
           : await ws.moveFolder({ id: clip.id, parentId: place.parent, beforeId: place.beforeId })
       if (!moved) return
       setClip(null)
-      if (place.parent) setFolderOpen(place.parent, true)
       focusRow(rowKey(clip.kind, clip.id), true)
     },
     [clip, focusRow, setFolderOpen, view, ws]
@@ -232,7 +266,10 @@ export function TreeFocusProvider({ children }: { children: React.ReactNode }): 
     async (direction: 'undo' | 'redo') => {
       const result = await (direction === 'undo' ? ws.undoTree() : ws.redoTree())
       const row = result.status === 'done' ? result.action.row : undefined
-      if (row && rowsRef.current.some((item) => item.key === row)) focusRow(row, true)
+      if (!row) return
+      if (rowsRef.current.some((item) => item.key === row)) focusRow(row, true)
+      // Else the next render decides: a step that removed the row leaves focus where it is.
+      else awaited.current = row
     },
     [focusRow, ws]
   )
@@ -271,7 +308,8 @@ export function TreeFocusProvider({ children }: { children: React.ReactNode }): 
           return true
         case 'duplicate':
           if (row.kind === 'page' && view !== 'trash') {
-            void ws.duplicatePage(row.id).then((copy) => {
+            // Stays in the tree: the copy is focused, not opened.
+            void ws.duplicatePage(row.id, undefined, false).then((copy) => {
               if (copy) focusRow(rowKey('page', copy), true)
             })
           }
@@ -413,6 +451,13 @@ export function TreeFocusProvider({ children }: { children: React.ReactNode }): 
       clip,
       renaming,
       setRenaming,
+      menuCloseFocus: (event: Event) => {
+        if (pending.current || renamingRef.current) event.preventDefault()
+      },
+      renameNew: (key: string) => {
+        focusRow(key, true)
+        setRenaming(key)
+      },
       focusRow
     }),
     [clip, collapsed, tabStop, focusRow, renaming, setFolderOpen]
@@ -438,7 +483,7 @@ export function TreeFocusProvider({ children }: { children: React.ReactNode }): 
         onBlur={(event) => {
           const left = event.target
           // A row rebuilt under focus is disconnected; anything else means focus went elsewhere.
-          requestAnimationFrame(() => {
+          window.setTimeout(() => {
             if (!left.isConnected) return
             const active = document.activeElement
             if (container.current?.contains(active)) return

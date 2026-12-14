@@ -154,7 +154,8 @@ type WorkspaceContextValue = {
   changePageType: (id: string, type: PageType) => Promise<void>
   selectFolder: (spaceId: string, folderId: string | null) => void
   createSpace: (name: string) => Promise<void>
-  createFolder: (spaceId: string, name: string, parentId?: string | null) => Promise<void>
+  /** Resolves to the new folder's id, or null when it could not be made. */
+  createFolder: (spaceId: string, name: string, parentId?: string | null) => Promise<string | null>
   /** The new page, or null (after showing why) when it could not be made. */
   createPage: (
     spaceId: string,
@@ -168,8 +169,8 @@ type WorkspaceContextValue = {
   duplicateSpace: (id: string) => Promise<void>
   /** Copies a folder next to itself, or to `place` (a paste). Resolves to the copy's id. */
   duplicateFolder: (id: string, place?: Place) => Promise<string | null>
-  /** Copies a page next to itself and opens it, or puts it at `place` (a paste). */
-  duplicatePage: (id: string, place?: Place) => Promise<string | null>
+  /** Copies a page next to itself, or puts it at `place` (a paste). Opens it unless pasted. */
+  duplicatePage: (id: string, place?: Place, open?: boolean) => Promise<string | null>
   renameSpace: (id: string, name: string) => Promise<void>
   renameFolder: (id: string, name: string) => Promise<void>
   /** False (after showing why) when the title was not saved. */
@@ -874,8 +875,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
             label: `Create ${quoted(name)}`
           })
         )
+        return folder.id
       } catch (cause) {
         showError(errorText(cause, 'Could not create the folder'))
+        return null
       }
     },
     [effects, enterSpace, folderHere, record, refreshTree]
@@ -975,7 +978,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
   )
 
   const duplicatePage = useCallback(
-    async (id: string, place?: Place): Promise<string | null> => {
+    async (id: string, place?: Place, open = !place): Promise<string | null> => {
       const title = findAnyPage(treesRef.current, id)?.page.title ?? ''
       let copy: Page
       try {
@@ -994,7 +997,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         })
       )
       await refreshTree(copy.spaceId)
-      if (!place) await selectPage(copy.id, copy.spaceId)
+      if (open) await selectPage(copy.id, copy.spaceId)
       return copy.id
     },
     [effects, record, refreshTree, selectPage]

@@ -245,7 +245,7 @@ function PageRow({
           </div>
         </div>
       </ContextMenuTrigger>
-      <ContextMenuContent>
+      <ContextMenuContent onCloseAutoFocus={item.menuCloseFocus}>
         <ContextMenuItem
           onSelect={() => {
             selectFolder(spaceId, page.folderId)
@@ -266,10 +266,7 @@ function PageRow({
           <Shortcut command="openBeside" />
         </ContextMenuItem>
         {page.deletedAt ? null : (
-          <ContextMenuItem
-            disabled={page.locked}
-            onSelect={() => window.setTimeout(() => item.setRenaming(true))}
-          >
+          <ContextMenuItem disabled={page.locked} onSelect={() => item.setRenaming(true)}>
             <Pencil className="size-3.5" />
             Rename
             {page.locked ? (
@@ -349,7 +346,12 @@ function FolderRow({
   const removeFolder = async (): Promise<void> => {
     await deleteFolder(folder.id)
   }
-  const { collapsed, setFolderOpen } = useTreeFocus()
+  const { collapsed, setFolderOpen, renameNew } = useTreeFocus()
+  const renameFolderRow = (id: string | null): void => {
+    if (!id) return
+    setFolderOpen(folder.id, true)
+    renameNew(rowKey('folder', id))
+  }
   const open = !collapsed.has(folder.id)
   const setOpen = (next: boolean): void => setFolderOpen(folder.id, next)
   const active = activeFolderId === folder.id
@@ -438,7 +440,7 @@ function FolderRow({
             </div>
           </div>
         </ContextMenuTrigger>
-        <ContextMenuContent>
+        <ContextMenuContent onCloseAutoFocus={item.menuCloseFocus}>
           <ContextMenuSub>
             <ContextMenuSubTrigger>
               <Plus className="size-3.5" />
@@ -452,12 +454,14 @@ function FolderRow({
                 }
                 onPasteJson={() => void pasteJsonFromClipboard(spaceId, into)}
                 onOpenFile={() => void importCsv(spaceId, into)}
-                onNewFolder={() => void createFolder(spaceId, 'Untitled folder', folder.id)}
+                onNewFolder={() =>
+                  void createFolder(spaceId, 'Untitled folder', folder.id).then(renameFolderRow)
+                }
               />
             </ContextMenuSubContent>
           </ContextMenuSub>
           <ContextMenuSeparator />
-          <ContextMenuItem onSelect={() => window.setTimeout(() => item.setRenaming(true))}>
+          <ContextMenuItem onSelect={() => item.setRenaming(true)}>
             <Pencil className="size-3.5" />
             Rename
             <Shortcut command="rename" />
@@ -493,7 +497,7 @@ function FolderRow({
           open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
         )}
       >
-        <div className="overflow-hidden">
+        <div className="overflow-hidden" inert={!open}>
           <div className="flex flex-col gap-1">
             {folder.folders.map((child) => (
               <FolderRow key={child.id} folder={child} spaceId={spaceId} depth={depth + 1} />
@@ -597,6 +601,10 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
   }
   const [secretsOpen, setSecretsOpen] = useState(false)
   const open = openSpaceIds.includes(tree.space.id)
+  const { renameNew } = useTreeFocus()
+  const renameFolderRow = (id: string | null): void => {
+    if (id) renameNew(rowKey('folder', id))
+  }
   const item = useTreeItem(rowKey('space', tree.space.id), {
     level: 1,
     expanded: open,
@@ -661,7 +669,9 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
                   onCreate={(type) => void createPage(tree.space.id, type, defaultPageTitle(type))}
                   onPasteJson={() => void pasteJsonFromClipboard(tree.space.id)}
                   onOpenFile={() => void importCsv(tree.space.id)}
-                  onNewFolder={() => void createFolder(tree.space.id, 'Untitled folder')}
+                  onNewFolder={() =>
+                    void createFolder(tree.space.id, 'Untitled folder').then(renameFolderRow)
+                  }
                 />
               </DropdownMenuContent>
             </DropdownMenu>
@@ -675,13 +685,15 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
             />
           </div>
         </ContextMenuTrigger>
-        <ContextMenuContent className="w-48">
+        <ContextMenuContent className="w-48" onCloseAutoFocus={item.menuCloseFocus}>
           <NewMenuItems
             menu="context"
             onCreate={(type) => void createPage(tree.space.id, type, defaultPageTitle(type))}
             onPasteJson={() => void pasteJsonFromClipboard(tree.space.id)}
             onOpenFile={() => void importCsv(tree.space.id)}
-            onNewFolder={() => void createFolder(tree.space.id, 'Untitled folder')}
+            onNewFolder={() =>
+              void createFolder(tree.space.id, 'Untitled folder').then(renameFolderRow)
+            }
           />
           <ContextMenuSeparator />
           <ContextMenuItem onSelect={() => setSecretsOpen(true)}>
@@ -693,7 +705,7 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
           </ContextMenuItem>
           <ContextMenuItem onSelect={() => void importSpace()}>Import space</ContextMenuItem>
           <ContextMenuSeparator />
-          <ContextMenuItem onSelect={() => window.setTimeout(() => item.setRenaming(true))}>
+          <ContextMenuItem onSelect={() => item.setRenaming(true)}>
             <Pencil className="size-3.5" />
             Rename
             <Shortcut command="rename" />
@@ -724,6 +736,7 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
       >
         <div
           className="overflow-hidden"
+          inert={!open}
           onDragOver={(event) => {
             if (!dragFromSpace(event.dataTransfer, tree.space.id)) return
             event.preventDefault()

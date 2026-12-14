@@ -9,6 +9,10 @@ export type TreeFocusValue = {
   clip: TreeClip | null
   renaming: string | null
   setRenaming: (key: string | null) => void
+  /** For a row menu's `onCloseAutoFocus`: keeps focus where a rename or new row put it. */
+  menuCloseFocus: (event: Event) => void
+  /** Focuses a row as soon as it shows and starts renaming it, e.g. a new folder. */
+  renameNew: (key: string) => void
   /** Makes `key` the tree's one tab stop, and focuses it when `move` is set. */
   focusRow: (key: string, move?: boolean) => void
 }
@@ -29,8 +33,9 @@ export function useTreeItem(
   props: React.HTMLAttributes<HTMLDivElement> & { 'data-tree-key': string; 'data-cut'?: '' }
   renaming: boolean
   setRenaming: (editing: boolean) => void
+  menuCloseFocus: (event: Event) => void
 } {
-  const { focusKey, clip, renaming, setRenaming, focusRow } = useTreeFocus()
+  const { focusKey, clip, renaming, setRenaming, focusRow, menuCloseFocus } = useTreeFocus()
   const cut = clip?.mode === 'cut' && rowKey(clip.kind, clip.id) === key
   return {
     props: {
@@ -44,6 +49,7 @@ export function useTreeItem(
       ...(cut ? { 'data-cut': '' } : {})
     },
     renaming: renaming === key,
+    menuCloseFocus,
     setRenaming: (editing) => {
       if (editing) {
         setRenaming(key)
