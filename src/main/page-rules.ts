@@ -74,6 +74,91 @@ export function assertTypeChange(current: string, next: PageType): void {
   }
 }
 
+/**
+ * Throws a friendly error unless `folder` exists and is in `spaceId`. A page or folder filed under
+ * another space's folder shows in no tree and would be deleted with that folder.
+ */
+export function assertFolderInSpace(
+  folder: { spaceId: string } | null,
+  spaceId: string,
+  what: 'page' | 'folder'
+): void {
+  if (!folder) throw new Error('That folder no longer exists.')
+  if (folder.spaceId !== spaceId) {
+    throw new Error(`A ${what} can only go into a folder in the same space.`)
+  }
+}
+
+/** Version history keeps at least this many of the newest versions of a page. */
+export const RECENT_VERSIONS = 200
+/** Run history keeps this many of the newest runs of a page. */
+export const KEEP_RUNS = 50
+/** Autosaves closer together than this share one version. */
+export const VERSION_GAP_MS = 20_000
+
+const HOUR = 60 * 60 * 1000
+const DAY = 24 * HOUR
+
+type Dated = { id: string; createdAt: Date }
+
+/**
+ * Splits versions, newest first, into the newest `recent` and, of the rest, the newest of each
+ * hour for the past week and of each day before that (`kept`); the others are `extra`.
+ */
+function thinVersions(
+  versions: Dated[],
+  now: Date,
+  recent: number
+): { kept: string[]; extra: string[] } {
+  const sorted = [...versions].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+  const seen = new Set<string>()
+  const kept: string[] = []
+  const extra: string[] = []
+  sorted.forEach((version, index) => {
+    const time = version.createdAt.getTime()
+    const bucket =
+      now.getTime() - time < 7 * DAY ? `h${Math.floor(time / HOUR)}` : `d${Math.floor(time / DAY)}`
+    if (index >= recent && seen.has(bucket)) extra.push(version.id)
+    else kept.push(version.id)
+    seen.add(bucket)
+  })
+  return { kept, extra }
+}
+
+/**
+ * The versions to delete: the newest {@link RECENT_VERSIONS} stay, and older ones thin out to the
+ * newest of each hour for the past week and the newest of each day before that.
+ */
+export function versionsToPrune(versions: Dated[], now: Date): string[] {
+  return thinVersions(versions, now, RECENT_VERSIONS).extra
+}
+
+/** The versions the history list shows, newest first: recent ones, then older ones thinned. */
+export function versionsToList(versions: Dated[], now: Date, limit = 120): string[] {
+  return thinVersions(versions, now, 50).kept.slice(0, limit)
+}
+
+/**
+ * Whether saving `page` should add a version after `last`. Identical text never does. An autosave
+ * waits {@link VERSION_GAP_MS} after the last version; a forced save (⌘S, restore) does not.
+ */
+export function shouldSnapshot(
+  last: { title: string; content: string; description: string; createdAt: Date } | null,
+  page: { title: string; content: string; description: string },
+  force: boolean,
+  now: Date
+): boolean {
+  if (!last) return true
+  if (
+    last.content === page.content &&
+    last.title === page.title &&
+    last.description === page.description
+  ) {
+    return false
+  }
+  return force || now.getTime() - last.createdAt.getTime() >= VERSION_GAP_MS
+}
+
 /** `base`, or `base 2`, `base 3`, … — the first one not already in `taken` (case-insensitive). */
 export function uniqueTitle(base: string, taken: Iterable<string>): string {
   const used = new Set([...taken].map((title) => title.trim().toLowerCase()))

@@ -9,7 +9,11 @@ const result = spawnSync(
     './node_modules/tsx/dist/cli.mjs',
     '--test',
     'src/main/migrate.test.ts',
-    'src/main/folder-trash.test.ts'
+    'src/main/folder-trash.test.ts',
+    'src/main/db-lock.test.ts',
+    'src/main/procedures.test.ts',
+    'src/main/transfer.test.ts',
+    'src/main/seed.test.ts'
   ],
   {
     stdio: 'inherit',

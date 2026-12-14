@@ -24,6 +24,13 @@ import {
 
 const migrationsDir = join(dirname(fileURLToPath(import.meta.url)), '../../prisma/migrations')
 const trashId = '20260819120000_trash_lock_history'
+const repairId = '20261214120000_repair_cross_space_folders'
+
+function migrationIds(): string[] {
+  return readdirSync(migrationsDir)
+    .filter((name) => name !== 'migration_lock.toml')
+    .sort()
+}
 
 function columnNames(db: Database.Database, table: string): string[] {
   return (db.prepare(`PRAGMA table_info("${table}")`).all() as Array<{ name: string }>).map(
@@ -284,5 +291,70 @@ test('an up-to-date database stops on a broken new migration instead of being re
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  }
+})
+
+test('the repair migration moves pages and folders filed under another space to their root', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'paper-migrate-repair-'))
+  const databasePath = join(dir, 'app.db')
+  try {
+    const db = openMigrated(databasePath)
+    for (const id of migrationIds().filter((name) => name !== repairId)) applyWholeFile(db, id)
+    db.pragma('foreign_keys = OFF')
+    const insertSpace = db.prepare(
+      `INSERT INTO "Space" (id, name, updatedAt) VALUES (?, ?, CURRENT_TIMESTAMP)`
+    )
+    const insertFolder = db.prepare(
+      `INSERT INTO "Folder" (id, name, spaceId, parentId, updatedAt) VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)`
+    )
+    const insertPage = db.prepare(
+      `INSERT INTO "Page" (id, title, type, spaceId, folderId, updatedAt) VALUES (?, ?, 'markdown', ?, ?, CURRENT_TIMESTAMP)`
+    )
+    insertSpace.run('a', 'A')
+    insertSpace.run('b', 'B')
+    insertFolder.run('fa', 'In A', 'a', null)
+    insertFolder.run('fb', 'In B', 'b', null)
+    insertFolder.run('fa-child', 'Child', 'a', 'fa')
+    insertFolder.run('stray-folder', 'Stray', 'a', 'fb')
+    insertPage.run('kept', 'Kept', 'a', 'fa-child')
+    insertPage.run('stray', 'Stray', 'a', 'fb')
+    insertPage.run('dangling', 'Dangling', 'a', 'gone')
+    db.close()
+
+    applySqlMigrations(databasePath, [migrationsDir])
+
+    const check = new Database(databasePath)
+    const folder = (id: string): unknown =>
+      (check.prepare('SELECT parentId FROM "Folder" WHERE id = ?').get(id) as { parentId: unknown })
+        .parentId
+    const page = (id: string): unknown =>
+      (check.prepare('SELECT folderId FROM "Page" WHERE id = ?').get(id) as { folderId: unknown })
+        .folderId
+    assert.equal(folder('fa-child'), 'fa')
+    assert.equal(folder('stray-folder'), null)
+    assert.equal(page('kept'), 'fa-child')
+    assert.equal(page('stray'), null)
+    assert.equal(page('dangling'), null)
+    check.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a database from an earlier launch is marked seeded; a new one is not', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'paper-migrate-seeded-'))
+  try {
+    const fresh = join(dir, 'fresh.db')
+    applySqlMigrations(fresh, [migrationsDir])
+    const first = new Database(fresh)
+    assert.equal(first.pragma('user_version', { simple: true }), 0)
+    first.close()
+
+    applySqlMigrations(fresh, [migrationsDir])
+    const again = new Database(fresh)
+    assert.equal(again.pragma('user_version', { simple: true }), 1)
+    again.close()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -35,6 +35,22 @@ describe('parseBackup', () => {
     ])
   })
 
+  it('rejects a page or folder id used twice, even across spaces', () => {
+    const folder = { id: 'f1', parentId: null, name: 'F' }
+    expect(() =>
+      parseBackup({
+        version: 1,
+        spaces: [
+          { name: 'A', pages: [page] },
+          { name: 'B', pages: [{ ...page, title: 'Other' }] }
+        ]
+      })
+    ).toThrow('Unsupported or damaged Paper backup: page id "p1" appears twice.')
+    expect(() =>
+      parseBackup({ version: 1, spaces: [{ name: 'A', folders: [folder, folder], pages: [] }] })
+    ).toThrow('folder id "f1" appears twice')
+  })
+
   it('rejects a wrong version or bad shape', () => {
     expect(() => parseBackup({ version: 2, spaces: [] })).toThrow(/damaged/)
     expect(() => parseBackup({ version: 1, spaces: [{ name: 'Home', pages: 'nope' }] })).toThrow()
@@ -58,8 +74,38 @@ describe('parseManifest', () => {
 
   it('accepts an export and fills cosmetic defaults', () => {
     const parsed = parseManifest(JSON.stringify(manifest))
-    expect(parsed.folders[0]).toEqual({ path: 'Reports', icon: 'Folder', iconColor: 'slate' })
+    expect(parsed.folders[0]).toMatchObject({ path: 'Reports', icon: 'Folder', iconColor: 'slate' })
+    expect(parsed.folders[0].name).toBeUndefined()
     expect(parsed.pages[0].description).toBe('')
+    expect(parsed.pages[0].title).toBeUndefined()
+    expect(parsed.pages[0].sortOrder).toBeUndefined()
+  })
+
+  it('keeps titles, names, and order when the export has them', () => {
+    const parsed = parseManifest(
+      JSON.stringify({
+        ...manifest,
+        folders: [{ path: 'Q1- plans', name: 'Q1: plans', sortOrder: 3 }],
+        pages: [
+          { id: 'p1', path: 'sales- 2026.csv', title: 'sales: 2026', type: 'csv', sortOrder: 2 },
+          { id: 'p2', path: 'x.md', title: 42, type: 'markdown', sortOrder: 'first' }
+        ]
+      })
+    )
+    expect(parsed.folders[0]).toMatchObject({ name: 'Q1: plans', sortOrder: 3 })
+    expect(parsed.pages[0]).toMatchObject({ title: 'sales: 2026', sortOrder: 2 })
+    expect(parsed.pages[1].title).toBeUndefined()
+    expect(parsed.pages[1].sortOrder).toBeUndefined()
+  })
+
+  it('rejects a page id used twice', () => {
+    const twice = {
+      ...manifest,
+      pages: [manifest.pages[0], { ...manifest.pages[0], path: 'b.md' }]
+    }
+    expect(() => parseManifest(JSON.stringify(twice))).toThrow(
+      'Unsupported or damaged Paper export: page id "p1" appears twice.'
+    )
   })
 
   it('round-trips an unknown page type through export and import as Markdown', () => {

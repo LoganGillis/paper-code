@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, ipcMain, type MenuItemConstructorOptions } fr
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { getPrisma } from './db'
+import { startMaintenance } from './maintenance'
 import { registerOutputWindows } from './output-window'
 import { registerRpc, trustRpcWindow } from './rpc'
 import { repairSeededScripts, seedIfEmpty } from './seed'
@@ -153,6 +154,7 @@ app.whenReady().then(async () => {
     const prisma = getPrisma()
     await seedIfEmpty(prisma)
     await repairSeededScripts(prisma)
+    startMaintenance(prisma)
   } catch (error) {
     console.error('Failed to initialize the database', error)
   }
