@@ -326,6 +326,7 @@ export function createPaperIntellisense(host: IntellisenseHost): Extension[] {
     }
 
   const signatures = signatureField(host)
+  const held = new WeakMap<EditorView, boolean>()
 
   return [
     autocompletion({
@@ -371,7 +372,12 @@ export function createPaperIntellisense(host: IntellisenseHost): Extension[] {
     linter(
       (view): Diagnostic[] => {
         try {
-          return problemsIn(analysisFor(view.state, host)).map((problem) => ({
+          const all = problemsIn(analysisFor(view.state, host))
+          // What the caret is still in is not a mistake yet.
+          const head = view.hasFocus ? view.state.selection.main.head : -1
+          const shown = all.filter((problem) => head < problem.from || head > problem.to)
+          held.set(view, shown.length < all.length)
+          return shown.map((problem) => ({
             from: problem.from,
             to: problem.to,
             severity: 'warning',
@@ -384,6 +390,8 @@ export function createPaperIntellisense(host: IntellisenseHost): Extension[] {
       {
         delay: 400,
         needsRefresh: (update) =>
+          (update.selectionSet && held.get(update.view) === true) ||
+          (update.focusChanged && held.get(update.view) === true) ||
           update.transactions.some((tr) =>
             tr.effects.some((effect) => effect.is(refreshIntellisense))
           )

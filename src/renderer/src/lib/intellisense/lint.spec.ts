@@ -192,4 +192,10 @@ export default byRegion`
       expect(() => problems(source), source).not.toThrow()
     }
   })
+
+  it('leaves an empty string alone', () => {
+    expect(
+      problems(`${IMPORT}orders.groupBy("")\norders.where("", 1)\n$secret("")\n$today.add(1, "")`)
+    ).toEqual([])
+  })
 })

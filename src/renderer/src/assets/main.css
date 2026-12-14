@@ -552,13 +552,13 @@
   color: var(--foreground) !important;
 }
 
-.cm-completionLabel {
+.cm-tooltip.cm-tooltip-autocomplete > ul > li > .cm-completionLabel {
   flex: 0 1 auto;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.cm-completionDetail {
+.cm-tooltip.cm-tooltip-autocomplete > ul > li > .cm-completionDetail {
   color: var(--muted-foreground);
   flex: 0 2 auto;
   font-size: 11px;
