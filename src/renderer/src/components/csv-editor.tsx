@@ -23,6 +23,7 @@ import {
   type Sel
 } from '@/lib/csv-grid'
 import { createEchoGuard } from '@/lib/echo-guard'
+import { onCommitOpenEdits } from '@/lib/open-edits'
 import { errorText, showError } from '@/lib/notify'
 import { cn } from '@/lib/utils'
 import { isMac, modSymbol } from '@/lib/platform'
@@ -518,6 +519,18 @@ export function CsvEditor({
   useEffect(() => {
     if (active) rootRef.current?.focus({ preventScroll: true })
   }, [active])
+
+  // ⌘S, closing the window and quitting save a cell that is still being typed.
+  useEffect(
+    () =>
+      onCommitOpenEdits(() => {
+        const root = rootRef.current
+        const focused = Boolean(root?.contains(document.activeElement))
+        latest.current?.editBlur()
+        if (focused) root?.focus({ preventScroll: true })
+      }),
+    []
+  )
 
   const shortcut = isMac() ? (key: string) => `⌘${key}` : (key: string) => `${modSymbol()}+${key}`
 
