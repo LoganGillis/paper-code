@@ -109,12 +109,18 @@ export type RunResult = {
   error?: string
 }
 
+/** When a run started (epoch ms) and how long it took; `ms` is null while it is still running. */
+export type RunTiming = { startedAt: number; ms: number | null }
+
 export type OutputSnapshot = {
   key: string
   title: string
   accent: IconColorId
   run: RunResult | null
   running: boolean
+  timing?: RunTiming | null
+  /** The output docks beside a code editor, so its window offers the sides to dock on. */
+  sides?: boolean
 }
 
 export type SecretSummary = {
