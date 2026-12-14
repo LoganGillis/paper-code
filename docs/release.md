@@ -49,9 +49,42 @@ That uploads to [LoganGillis/paper-code](https://github.com/LoganGillis/paper-co
 
 Windows reads `latest.yml` from the release GitHub serves for the tag (`/releases/latest` and `/releases/download/vX/latest.yml`). A second release with the same tag leaves one of the feeds 404. The Release workflow builds macOS and Windows without publishing, then uploads every file onto one release. Mac arm64 and x64 must not publish on their own; doing that created two `v0.1.6` and `v0.1.7` releases.
 
-Packaged apps check that repo a few seconds after launch (`electron-updater`). Settings → Updates, and **Paper → Check for Updates…**, share the same status. When a download finishes, **Restart to update** calls `quitAndInstall`.
+The build jobs only get `contents: read`: they run `pnpm install` and every dependency's install scripts, so they must not hold a token that can edit releases. Only the publish job gets `contents: write`, and it runs nothing from the repo except `gh`. Checkouts use `persist-credentials: false`; `gh` authenticates with `GH_TOKEN` and finds the repo through `GH_REPO`.
+
+## Updates
+
+Packaged apps check that repo a few seconds after launch (`electron-updater`). Settings → Updates, and **Paper → Check for Updates…**, share the same status. When a download finishes, **Restart to update** first asks the window to save pending edits, then calls `quitAndInstall`.
 
 Updates are skipped in `pnpm dev` (check reports “latest”).
+
+**Windows** installs unsigned updates. `electron-updater` only checks the installer’s Authenticode signature when `app-update.yml` has a `publisherName`, which electron-builder writes only for signed builds. The download is checked against the sha512 in `latest.yml`, fetched over HTTPS from GitHub.
+
+**macOS** cannot update an unsigned build. `MacUpdater` hands the zip to Squirrel.Mac (Electron’s native `autoUpdater`), which only installs a bundle that satisfies the running app’s designated requirement. For an ad-hoc or unsigned app that requirement is the app’s own hash, so every new version fails with “Code signature … did not pass validation” after the whole zip has downloaded. `updates.ts` reads the code signature embedded in the running executable (`mac-signature.ts`). When it is ad-hoc or missing, the app still checks for updates but does not download them. Instead it shows “Paper X is available … Download it from github.com/LoganGillis/paper-code/releases.” Once releases are signed with a Developer ID, downloads turn back on by themselves. People on an unsigned build still have to install the first signed release by hand.
+
+## Hardening
+
+`electronFuses` in `electron-builder.yml` flips these in packaged builds:
+
+| Fuse | Setting | Why |
+| --- | --- | --- |
+| `runAsNode` | off | `ELECTRON_RUN_AS_NODE` would turn Paper into a plain Node that can call `safeStorage` and unseal every secret. The script runner is a `utilityProcess`, which does not need this fuse. |
+| `enableNodeOptionsEnvironmentVariable` | off | No `NODE_OPTIONS` / `NODE_EXTRA_CA_CERTS` injection. |
+| `enableNodeCliInspectArguments` | off | `--inspect*` and `SIGUSR1` no longer open a debugger in main. |
+| `enableEmbeddedAsarIntegrityValidation` | on | `app.asar` must match the hash in `Info.plist` (macOS) or the exe resource (Windows). |
+| `onlyLoadAppFromAsar` | on | No loading an `app/` folder next to the asar. |
+| `enableCookieEncryption` | off | Paper keeps no cookies. When on, Chromium reads the “Paper Safe Storage” keychain item at every launch, so each unsigned release (new hash) would show a keychain prompt at startup. Turn it on once builds are Developer ID signed. |
+| `resetAdHocDarwinSignature` | on | Flipping fuses changes Electron Framework. Unsigned arm64 apps must be re-signed ad-hoc or they fail to launch. A Developer ID signature replaces this one later in the build. |
+
+Packaged builds also exit at startup when launched with `--remote-debugging-port`, `--remote-debugging-pipe` or `--inspect*` (see `src/main/index.ts`). Chromium’s remote debugging is not covered by a fuse.
+
+Check a build:
+
+```bash
+npx @electron/fuses read --app dist/mac-arm64/Paper.app
+codesign --verify --deep --strict dist/mac-arm64/Paper.app
+```
+
+`ELECTRON_RUN_AS_NODE=1 Paper.app/Contents/MacOS/Paper -e '…'` should start the app instead of running the script. The hardened runtime in `mac:` only takes effect once the app is signed with a real identity.
 
 ## Icon
 
@@ -81,7 +114,7 @@ APPLE_APP_SPECIFIC_PASSWORD=xxxx-xxxx-xxxx-xxxx
 APPLE_TEAM_ID=XXXXXXXXXX
 ```
 
-After that, first-open should not show the unidentified-developer block.
+After that, first-open should not show the unidentified-developer block, and in-app updates on macOS start downloading again (see Updates).
 
 ### Windows — Authenticode
 
