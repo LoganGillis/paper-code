@@ -196,7 +196,12 @@ export function SecretsDialog({
   }
 
   async function copyCall(key: string): Promise<void> {
-    await navigator.clipboard.writeText(`$secret("${key}")`)
+    try {
+      await navigator.clipboard.writeText(`$secret("${key}")`)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not copy')
+      return
+    }
     setCopied(true)
     window.setTimeout(() => setCopied(false), 1200)
   }
