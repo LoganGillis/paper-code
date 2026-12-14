@@ -85,6 +85,7 @@ export function ItemMenu({
           Copy
         </DropdownMenuItem>
         {extra}
+        {extra && (onArchive || onUnarchive || onRestore) ? <DropdownMenuSeparator /> : null}
         {onArchive ? (
           <DropdownMenuItem disabled={Boolean(archiveHint)} onSelect={onArchive}>
             <Archive className="size-3.5" />

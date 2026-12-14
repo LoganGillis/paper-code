@@ -10,7 +10,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
   {
     title: 'Anywhere',
     items: [
-      { keys: ['mod', 'K'], label: 'Search pages and run commands' },
+      { keys: ['mod', 'K'], label: 'Search and commands' },
       { keys: ['mod', 'shift', 'P'], label: 'Commands only' },
       { keys: ['mod', 'S'], label: 'Save a snapshot of the page' },
       { keys: ['mod', 'F'], label: 'Find in the page' }
@@ -24,7 +24,7 @@ export const SHORTCUTS: ShortcutGroup[] = [
       { keys: ['mod', '0'], label: 'Go to the desk' },
       { keys: ['mod', '1'], or: ['mod', '8'], label: 'Go to a tab' },
       { keys: ['mod', '9'], label: 'Go to the last tab' },
-      { keys: ['mod', 'Click'], label: 'Open a page in a new tab' }
+      { keys: ['mod', 'Click'], label: 'Open in a new tab' }
     ]
   },
   {

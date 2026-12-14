@@ -42,7 +42,9 @@ describe('pageTools', () => {
       'trash'
     ])
     expect(list.at(-1)?.destructive).toBe(true)
-    expect(list.find((item) => item.key === 'copy-import')?.label).toBe('Copy $csv line')
+    const line = list.find((item) => item.key === 'copy-import')
+    expect(line && fullLabel(line)).toBe('Copy $csv line')
+    expect(line?.submenu).toBe('Copy as')
   })
 
   it('offers opening only away from the page itself', () => {
@@ -128,8 +130,6 @@ describe('menuEntries', () => {
       'Convert to',
       '-',
       'Copy as',
-      'copy-path',
-      'copy-import',
       '-',
       'Export as',
       '-',

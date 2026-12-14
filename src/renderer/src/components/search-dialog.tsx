@@ -168,7 +168,7 @@ export function SearchDialog({
           id: `page:${item.key}`,
           label: fullLabel(item),
           group: 'This page',
-          keywords: `${item.keywords ?? ''} page ${displayTitle(page.title)}`,
+          keywords: `${item.keywords ?? ''} page`,
           icon: glyph(Icon),
           run: later(() => runTool(subject, item.action))
         })
@@ -260,7 +260,7 @@ export function SearchDialog({
           label: 'Close other tabs',
           group: 'Tabs',
           icon: glyph(X),
-          run: later(() => tools.closeTabs(others))
+          run: later(() => tools.closeTabs(others, page.id))
         })
       }
     }
@@ -358,7 +358,9 @@ export function SearchDialog({
   ])
 
   const { commandsOnly, text } = parsePaletteQuery(query)
-  const pages = commandsOnly ? [] : rankPages(hits, text, recent, text ? 30 : 8)
+  // With no query the page already open is left out, so Enter goes back to the one before.
+  const pool = text ? hits : hits.filter((hit) => hit.page.id !== page?.id)
+  const pages = commandsOnly ? [] : rankPages(pool, text, recent, text ? 30 : 8)
   const matchedCommands = rankCommands(commands, text)
   const shownCommands = commandsOnly || text ? matchedCommands.slice(0, 40) : matchedCommands
   const shownFolders =

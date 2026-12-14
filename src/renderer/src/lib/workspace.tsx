@@ -42,8 +42,8 @@ import type { PickedFiles } from '@shared/api'
 
 /** Page tooling: each tree change returns what it made or moved, so it can be undone. */
 export type WorkspaceTools = {
-  /** Closes these tabs at once; the desk stays. */
-  closeTabs: (pageIds: string[]) => void
+  /** Closes these tabs at once; the desk stays. When the open page closes, `focus` opens next. */
+  closeTabs: (pageIds: string[], focus?: string) => void
   /** Saves open edits, then makes a copy as `to` next to the page and opens it. */
   convertPage: (id: string, to: PageType) => Promise<Page | null>
   movePageTo: (
@@ -1428,7 +1428,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
   )
 
   const closeTabs = useCallback(
-    (ids: string[]) => {
+    (ids: string[], focus?: string) => {
       const drop = new Set(ids.filter((id) => !isDeskPageId(id)))
       if (drop.size === 0) return
       const current = tabsRef.current
@@ -1444,7 +1444,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       const besideId = besideRef.current?.pageId
       if (besideId && (drop.has(besideId) || (viewing && drop.has(viewing)))) commitBeside(null)
       if (!viewing || !drop.has(viewing)) return
-      const fallback = nextTabs.find((tab) => !isDeskPageId(tab.pageId))
+      const fallback =
+        nextTabs.find((tab) => tab.pageId === focus) ??
+        nextTabs.find((tab) => !isDeskPageId(tab.pageId))
       if (!fallback) {
         openDesk()
         return

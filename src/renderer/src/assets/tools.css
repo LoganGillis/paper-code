@@ -52,7 +52,9 @@
   border-radius: 0.5rem;
   outline: 1.5px dashed transparent;
   outline-offset: -2px;
-  transition: outline-color 150ms ease, background-color 150ms ease;
+  transition:
+    outline-color 150ms ease,
+    background-color 150ms ease;
 }
 
 .tools-file-drop[data-dropping] {
@@ -74,4 +76,13 @@
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
+}
+
+/* A long menu scrolls inside the window instead of running off it. */
+[data-radix-menu-content] {
+  max-height: var(
+    --radix-dropdown-menu-content-available-height,
+    var(--radix-context-menu-content-available-height, none)
+  );
+  overflow-y: auto;
 }

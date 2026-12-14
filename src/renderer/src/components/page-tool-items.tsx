@@ -94,7 +94,12 @@ export function PageToolItems({
                 {entry.label}
               </SubTrigger>
               <SubContent className="min-w-40">
-                {entry.items.map((action) => item(action, true))}
+                {entry.items.map((action, at) => (
+                  <Fragment key={action.key}>
+                    {action.sectionStart && at > 0 ? <Separator /> : null}
+                    {item(action, true)}
+                  </Fragment>
+                ))}
               </SubContent>
             </Sub>
           </Fragment>

@@ -93,6 +93,10 @@ export type ToolAction = {
   destructive?: boolean
   /** Extra words the palette matches on. */
   keywords?: string
+  /** The label outside its submenu, when "<submenu> <label>" would not read right. */
+  fullLabel?: string
+  /** Starts a new section inside its submenu. */
+  sectionStart?: boolean
 }
 
 export type ToolOptions = {
@@ -178,7 +182,7 @@ export function pageTools(page: ToolPage, options: ToolOptions): ToolAction[] {
   if (options.place !== 'page' && !page.deleted) {
     if (virtual === 'block') {
       add({ kind: 'open-parent' }, 'Open the page it is in', 'open-parent', 'open')
-    } else if (options.place !== 'tab') {
+    } else if (options.place !== 'tab' && !options.current) {
       add({ kind: 'open-tab' }, 'Open in new tab', 'open-tab', 'open')
     }
     if (stored && !options.current)
@@ -202,7 +206,12 @@ export function pageTools(page: ToolPage, options: ToolOptions): ToolAction[] {
     })
   }
   if (stored) {
-    add({ kind: 'copy-path' }, 'Copy path', 'path', 'copy', { keywords: 'copy path location' })
+    add({ kind: 'copy-path' }, 'Path', 'path', 'copy', {
+      submenu: 'Copy as',
+      fullLabel: 'Copy path',
+      sectionStart: true,
+      keywords: 'copy path location'
+    })
   }
   if (stored && page.type !== 'markdown') {
     const what = SCRIPT_TYPES.includes(page.type)
@@ -210,7 +219,9 @@ export function pageTools(page: ToolPage, options: ToolOptions): ToolAction[] {
       : page.type === 'csv'
         ? '$csv'
         : '$json'
-    add({ kind: 'copy-import' }, `Copy ${what} line`, 'import', 'copy', {
+    add({ kind: 'copy-import' }, `${what} line`, 'import', 'copy', {
+      submenu: 'Copy as',
+      fullLabel: `Copy ${what} line`,
       keywords: 'copy import require load script line'
     })
   }
@@ -315,7 +326,7 @@ export function menuEntries(actions: ToolAction[]): ToolEntry[] {
     seen.add(item.submenu)
     const items = actions.filter((other) => other.submenu === item.submenu)
     if (items.length === 1) {
-      out.push({ kind: 'item', item: { ...item, label: `${item.submenu} ${item.label}` } })
+      out.push({ kind: 'item', item: { ...item, label: fullLabel(item) } })
     } else {
       out.push({ kind: 'submenu', label: item.submenu, items })
     }
@@ -325,5 +336,6 @@ export function menuEntries(actions: ToolAction[]): ToolEntry[] {
 
 /** The label an action reads as on its own, outside its submenu: "Copy as TSV". */
 export function fullLabel(item: ToolAction): string {
+  if (item.fullLabel) return item.fullLabel
   return item.submenu ? `${item.submenu} ${item.label}` : item.label
 }

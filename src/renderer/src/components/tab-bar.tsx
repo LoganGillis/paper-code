@@ -333,13 +333,13 @@ function TabMenu({
         </ContextMenuItem>
         <ContextMenuItem
           disabled={closing('others').length === 0}
-          onSelect={() => tools.closeTabs(closing('others'))}
+          onSelect={() => tools.closeTabs(closing('others'), pageId)}
         >
           Close other tabs
         </ContextMenuItem>
         <ContextMenuItem
           disabled={closing('right').length === 0}
-          onSelect={() => tools.closeTabs(closing('right'))}
+          onSelect={() => tools.closeTabs(closing('right'), pageId)}
         >
           Close tabs to the right
         </ContextMenuItem>
