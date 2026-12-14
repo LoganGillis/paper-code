@@ -24,7 +24,10 @@ describe('widths', () => {
   })
 
   it('caps automatic widths but keeps stored ones', () => {
-    const grid = [['a', 'b'], ['x'.repeat(100), 'y']]
+    const grid = [
+      ['a', 'b'],
+      ['x'.repeat(100), 'y']
+    ]
     const widths = resolveWidths([null, 500], grid, measure)
     expect(widths[0]).toBe(MAX_AUTO_WIDTH)
     expect(widths[1]).toBe(500)

@@ -6,6 +6,7 @@ import {
   changeCase,
   clearCells,
   clearColumns,
+  columnOrigins,
   deleteColumns,
   deleteRows,
   demoteHeader,
@@ -19,11 +20,13 @@ import {
   moveRows,
   pasteBlock,
   promoteHeader,
+  remapColumns,
   removeDuplicateRows,
   removeEmpty,
   setCells,
   sortRows,
   splitColumn,
+  splitOrigins,
   transpose,
   trimAll,
   trimColumns,
@@ -100,7 +103,9 @@ describe('sort', () => {
   it('matches $Table.sort on mixed text', () => {
     const cells = ['a10', 'A2', '', '2024-01-05', '3', 'b', '2023-12-31', '-1', '1e3']
     const g = [['v'], ...cells.map((cell) => [cell])]
-    const ours = sortRows(g, 0, 'asc').slice(1).map((row) => row[0])
+    const ours = sortRows(g, 0, 'asc')
+      .slice(1)
+      .map((row) => row[0])
     const theirs = new $Table(cells.map((cell, index) => ({ v: coerceCell(cell), index })))
       .sort('v', 'asc')
       .rows.map((row) => cells[row.index as number])
@@ -269,11 +274,31 @@ describe('paste and fill', () => {
   })
 
   it('repeats a pattern with the fill handle', () => {
-    const g = [['a', 'b'], ['1', 'x'], ['2', ''], ['', ''], ['', '']]
+    const g = [
+      ['a', 'b'],
+      ['1', 'x'],
+      ['2', ''],
+      ['', ''],
+      ['', '']
+    ]
     const next = fillRange(g, { rows: [1, 2], c0: 0, c1: 0 }, { rows: [3, 4], c0: 0, c1: 1 })
     expect(next.slice(3)).toEqual([
       ['1', '1'],
       ['2', '2']
     ])
+  })
+})
+
+describe('column origins', () => {
+  it('tracks inserts, deletes, copies, and moves', () => {
+    expect(columnOrigins(3, (g) => insertColumns(g, 1, 2))).toEqual([0, -1, -1, 1, 2])
+    expect(columnOrigins(3, (g) => deleteColumns(g, 0, 1))).toEqual([2])
+    expect(columnOrigins(3, (g) => duplicateColumns(g, 1, 1))).toEqual([0, 1, 1, 2])
+    expect(columnOrigins(3, (g) => moveColumns(g, 0, 0, 1))).toEqual([1, 0, 2])
+    expect(splitOrigins(3, 1, 3)).toEqual([0, 1, -1, -1, 2])
+  })
+
+  it('carries values through', () => {
+    expect(remapColumns([10, 20, 30], [2, -1, 0], 0)).toEqual([30, 0, 10])
   })
 })

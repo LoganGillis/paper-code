@@ -124,6 +124,12 @@ function CsvEmbedView({ node, updateAttributes, editor }: ReactNodeViewProps): R
               <CsvEditor
                 content={full.content}
                 readOnly={locked}
+                storageKey={pageId}
+                lockHint={
+                  canEdit && (full.locked || hit.page.locked)
+                    ? 'This table is locked. Unlock it to edit.'
+                    : undefined
+                }
                 onChange={(next) => {
                   if (locked) return
                   savePageContent(pageId, next).catch((cause) =>

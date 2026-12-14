@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ChartColumn, Table2 } from 'lucide-react'
 import type { Page } from '@shared/api'
 import { CsvChart } from '@/components/csv-chart'
-import { CsvEditor } from '@/components/csv-editor'
+import { CsvEditor, type CsvGridHandle } from '@/components/csv-editor'
+import { CsvTools } from '@/components/csv-tools'
 import { EditorBar, Segmented } from '@/components/editor-bar'
 import { loadChartSpec, saveChartSpec, type ChartSpec } from '@/lib/chart-data'
 
@@ -26,10 +27,12 @@ export function CsvPane({
     window.localStorage.getItem(`paper.csvView.${page.id}`) === 'chart' ? 'chart' : 'table'
   )
   const [chartSpec, setChartSpec] = useState<ChartSpec | null>(() => loadChartSpec(page.id))
+  const grid = useRef<CsvGridHandle>(null)
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-t border-border/50">
       <EditorBar type="csv">
+        {view === 'table' ? <CsvTools grid={grid} locked={locked} /> : null}
         <Segmented
           value={view}
           options={[
@@ -43,7 +46,16 @@ export function CsvPane({
         />
       </EditorBar>
       {view === 'table' ? (
-        <CsvEditor active={active} content={source} readOnly={locked} onChange={onChange} />
+        <CsvEditor
+          ref={grid}
+          variant="page"
+          storageKey={page.id}
+          active={active}
+          content={source}
+          readOnly={locked}
+          lockHint="This page is locked. Unlock it to edit."
+          onChange={onChange}
+        />
       ) : (
         <CsvChart
           content={source}

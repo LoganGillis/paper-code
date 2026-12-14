@@ -32,17 +32,23 @@ describe('RunOutput', () => {
 describe('CsvEditor', () => {
   const content = 'a,b\n1,2'
 
-  it('has no fill handle or edit toolbar when read-only', () => {
+  it('has no fill handle or column menus when read-only', () => {
     const html = renderToString(
       createElement(CsvEditor, { content, onChange: () => undefined, readOnly: true })
     )
     expect(html).not.toContain('data-handle')
-    expect(html).not.toContain('Insert row')
+    expect(html).not.toContain('Column menu')
+    expect(html).toContain('data-resize')
   })
 
-  it('has both when editable', () => {
-    const html = renderToString(createElement(CsvEditor, { content, onChange: () => undefined }))
-    expect(html).toContain('data-handle')
-    expect(html).toContain('Insert row')
+  it('has a fill handle when editable, and column menus only on a page', () => {
+    const embed = renderToString(createElement(CsvEditor, { content, onChange: () => undefined }))
+    expect(embed).toContain('data-handle')
+    expect(embed).not.toContain('Column menu')
+    const page = renderToString(
+      createElement(CsvEditor, { content, onChange: () => undefined, variant: 'page' })
+    )
+    expect(page).toContain('Column menu')
+    expect(page).toContain('1 row')
   })
 })

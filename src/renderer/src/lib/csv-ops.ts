@@ -206,7 +206,13 @@ export function clearCells(grid: Grid, rows: number[], from: number, to: number)
 }
 
 /** Writes `value` into columns `from`…`to` of the listed rows. */
-export function setCells(grid: Grid, rows: number[], from: number, to: number, value: string): Grid {
+export function setCells(
+  grid: Grid,
+  rows: number[],
+  from: number,
+  to: number,
+  value: string
+): Grid {
   return mapCells(grid, rows, from, to, () => value, rows.includes(0))
 }
 
@@ -396,7 +402,12 @@ export function pasteBlock(
     })
     next[r] = row
   })
-  return { grid: next, rows: lines.length, columns: blockWidth, clipped: block.length - lines.length }
+  return {
+    grid: next,
+    rows: lines.length,
+    columns: blockWidth,
+    clipped: block.length - lines.length
+  }
 }
 
 /**
@@ -425,4 +436,29 @@ export function fillRange(
     next[r] = row
   })
   return changed ? next : grid
+}
+
+/**
+ * Where each column after a column edit came from: the old index, or -1 for a new column. `edit`
+ * must only add, drop, copy, or reorder columns (insert, delete, duplicate, move).
+ */
+export function columnOrigins(width: number, edit: (grid: Grid) => Grid): number[] {
+  const marks = Array.from({ length: width }, (_, index) => String(index))
+  const after = edit([blanks(width), marks])[1] ?? []
+  return after.map((mark) => (mark === '' ? -1 : Number(mark)))
+}
+
+/** Per-column settings (widths, filters) carried through a column edit. */
+export function remapColumns<T>(values: readonly T[], origins: number[], fresh: T): T[] {
+  return origins.map((from) => (from >= 0 && from < values.length ? values[from] : fresh))
+}
+
+/** The origins after {@link splitColumn} turned `column` into `count` columns. */
+export function splitOrigins(width: number, column: number, count: number): number[] {
+  const origins: number[] = []
+  for (let index = 0; index < width; index += 1) {
+    if (index !== column) origins.push(index)
+    else for (let part = 0; part < count; part += 1) origins.push(part === 0 ? index : -1)
+  }
+  return origins
 }

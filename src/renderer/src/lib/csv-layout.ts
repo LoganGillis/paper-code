@@ -113,7 +113,12 @@ export function columnRange(
 }
 
 /** The rows `[from, to)` that cross the strip from `top` to `top + height`, plus `overscan`. */
-export function rowRange(top: number, height: number, count: number, overscan = 8): [number, number] {
+export function rowRange(
+  top: number,
+  height: number,
+  count: number,
+  overscan = 8
+): [number, number] {
   const from = Math.max(0, Math.min(count, Math.floor(top / ROW_HEIGHT) - overscan))
   const to = Math.min(count, Math.ceil((top + Math.max(0, height)) / ROW_HEIGHT) + overscan)
   return [from, Math.max(from, to)]
@@ -162,9 +167,12 @@ export function saveWidths(key: string | undefined, widths: number[]): void {
 let canvas: CanvasRenderingContext2D | null | undefined
 
 /** Measures text in the grid's font. Without a canvas (tests), it estimates from the length. */
-export function gridMeasure(font = '13px "Inter Variable", ui-sans-serif, system-ui, sans-serif'): Measure {
+export function gridMeasure(
+  font = '13px "Inter Variable", ui-sans-serif, system-ui, sans-serif'
+): Measure {
   if (canvas === undefined) {
-    canvas = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d')
+    canvas =
+      typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d')
   }
   const context = canvas
   if (!context) return (text) => text.length * 7
