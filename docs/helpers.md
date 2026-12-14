@@ -79,8 +79,20 @@ $secrets.API_KEY
 
 Missing name throws. `console.log($secrets)` prints names, not values. See product docs for sealing and expose.
 
-## Intellisense notes
+## Editor help
 
-- Date members complete after a date root or an alias assigned from one.
-- Table members complete after `$csv(...)` or `import x from "csvTitle"`.
-- Do not put `$csv` / `$Table` / `$secret` in `DATE_ROOTS`.
+The script editor knows the data a script loads. It reads the CSV, JSON, and script pages a script names (unsaved edits in open pages included) and follows values through the code.
+
+- **Page names.** Inside `$csv("…")`, `$json("…")`, `import … from "…"`, and `require("…")`: the pages that can be loaded there, nearest first, with a preview of the columns or keys. Typing `Space/` or `Space/Folder/` steps through the path.
+- **Columns.** Wherever a method takes a column (`where`, `sort`, `groupBy`, `select`, `sum`, joins, the keys of `rename` / `agg` / `where({…})`), and on a row (`row.` and `row["…"]`). Columns follow `select`, `drop`, `rename`, `assign`, `groupBy(…).agg`, joins, and `concat`, so a derived table offers its own columns.
+- **Values.** The distinct values of a column in `where("status", "…")`, `row.status === "…"`, `case`, and `includes`.
+- **JSON keys, script exports, `$Date` chains, and native JavaScript**, by the type of what is before the dot. `import { … } from "utils"` lists the exports.
+- **Fixed words.** Date units, weekday names, `format` tokens, aggregate names, `"asc"` / `"desc"`.
+- **Secrets.** `$secret("…")` and `$secrets.` offer the names in this space and in spaces that expose theirs. Values never reach the editor.
+- **Auto-import.** Typing a page's name offers it; accepting adds `import name from "page"` under the other imports.
+- **Signature help** while typing a call, with the current argument marked. **Hover** shows a value's type, a column's values, a helper's doc, or the page a name loads.
+- **Warnings** for a page name that does not resolve or is ambiguous, a column a table does not have, an unknown secret, and an unknown date unit. Only when certain: nothing is flagged while a page is still loading or when a type is not known.
+
+Where the type is not known (a function's parameter that is never called in the file, a value built at run time), the editor offers nothing rather than guessing.
+
+A helper's completion, signature, and type all come from its entry in `src/shared/helpers/docs.ts` (`detail`, `info`, `snippet`, `args`, `returns`).
