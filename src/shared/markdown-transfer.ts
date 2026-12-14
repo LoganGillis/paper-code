@@ -329,6 +329,9 @@ function fencedLines(fenceChar: string, minimum: number, head: string, text: str
   return [`${fence}${head}`, ...body, fence]
 }
 
+/** Chart embed options written only when set, so older exports read the same. */
+const CHART_OPTIONS = ['series', 'aggregate', 'stacked', 'horizontal'] as const
+
 function directive(kind: string, attrs: Array<[string, unknown]>, text = ''): string[] {
   const list = attrs
     .filter(([, value]) => value !== null && value !== undefined)
@@ -448,7 +451,8 @@ function blockLines(node: DocNode, marker: string, options: MarkdownOptions): st
         ['pageId', node.attrs?.pageId ?? ''],
         ['kind', node.attrs?.kind ?? 'bar'],
         ['x', node.attrs?.x ?? ''],
-        ['y', node.attrs?.y ?? '']
+        ['y', node.attrs?.y ?? ''],
+        ...CHART_OPTIONS.map((key): [string, unknown] => [key, node.attrs?.[key] || null])
       ])
   }
   const content = children(node)
@@ -1102,7 +1106,10 @@ function parseBlocks(lines: string[], depth = 0): DocNode[] {
             pageId: attrs.pageId ?? '',
             kind: attrs.kind ?? 'bar',
             x: attrs.x ?? '',
-            y: attrs.y ?? ''
+            y: attrs.y ?? '',
+            ...Object.fromEntries(
+              CHART_OPTIONS.filter((key) => attrs[key]).map((key) => [key, attrs[key]])
+            )
           }
         })
       } else {
