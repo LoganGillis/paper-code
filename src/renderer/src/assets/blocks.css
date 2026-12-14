@@ -1,1 +1,734 @@
 /* Markdown blocks: callouts, toggles, tables, to-dos, images, code. */
+
+.tiptap a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, var(--page-accent, var(--foreground)) 55%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+  cursor: text;
+}
+
+.tiptap[contenteditable='false'] a {
+  cursor: pointer;
+}
+
+.tiptap a:hover {
+  text-decoration-color: var(--page-accent, var(--foreground));
+}
+
+.tiptap sub,
+.tiptap sup {
+  font-size: 0.72em;
+}
+
+/* Code blocks */
+
+.paper-code-block pre {
+  margin: 0;
+  padding-right: 2.5rem;
+  tab-size: 2;
+}
+
+.paper-code-chip {
+  color: var(--muted-foreground);
+  background: color-mix(in oklab, var(--paper) 80%, transparent);
+}
+
+.paper-code-chip:hover,
+.paper-code-chip[data-state='open'] {
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--foreground) 8%, var(--paper));
+}
+
+.paper-code-block .paper-code-bar > button:first-child:not(:hover):not([data-state='open']) {
+  background: transparent;
+}
+
+.tiptap pre .hljs-comment,
+.tiptap pre .hljs-quote {
+  color: #8a7d6b;
+  font-style: italic;
+}
+.tiptap pre .hljs-keyword,
+.tiptap pre .hljs-selector-tag,
+.tiptap pre .hljs-literal,
+.tiptap pre .hljs-doctag,
+.tiptap pre .hljs-section,
+.tiptap pre .hljs-meta .hljs-keyword {
+  color: color-mix(in oklab, var(--page-accent, #5c4630) 88%, var(--foreground));
+}
+.tiptap pre .hljs-string,
+.tiptap pre .hljs-regexp,
+.tiptap pre .hljs-addition,
+.tiptap pre .hljs-attribute,
+.tiptap pre .hljs-template-tag {
+  color: #4d6b3c;
+}
+.tiptap pre .hljs-number,
+.tiptap pre .hljs-symbol,
+.tiptap pre .hljs-bullet {
+  color: #8a5a18;
+}
+.tiptap pre .hljs-title,
+.tiptap pre .hljs-title.function_,
+.tiptap pre .hljs-function .hljs-title {
+  color: color-mix(in oklab, var(--page-accent, #5c4630) 45%, #5c4630);
+}
+.tiptap pre .hljs-type,
+.tiptap pre .hljs-built_in,
+.tiptap pre .hljs-title.class_,
+.tiptap pre .hljs-name,
+.tiptap pre .hljs-tag {
+  color: #6b5340;
+}
+.tiptap pre .hljs-attr,
+.tiptap pre .hljs-variable,
+.tiptap pre .hljs-property,
+.tiptap pre .hljs-params {
+  color: #3a2f26;
+}
+.tiptap pre .hljs-deletion {
+  color: oklch(0.5 0.12 25);
+}
+.tiptap pre .hljs-meta {
+  color: #7a6f60;
+}
+.tiptap pre .hljs-emphasis {
+  font-style: italic;
+}
+.tiptap pre .hljs-strong {
+  font-weight: 600;
+}
+
+.dark .tiptap pre .hljs-comment,
+.dark .tiptap pre .hljs-quote {
+  color: #9a8f7c;
+}
+.dark .tiptap pre .hljs-keyword,
+.dark .tiptap pre .hljs-selector-tag,
+.dark .tiptap pre .hljs-literal,
+.dark .tiptap pre .hljs-doctag,
+.dark .tiptap pre .hljs-section,
+.dark .tiptap pre .hljs-meta .hljs-keyword {
+  color: color-mix(in oklab, var(--page-accent, #c9b08b) 58%, #ece4d6);
+}
+.dark .tiptap pre .hljs-string,
+.dark .tiptap pre .hljs-regexp,
+.dark .tiptap pre .hljs-addition,
+.dark .tiptap pre .hljs-attribute,
+.dark .tiptap pre .hljs-template-tag {
+  color: #b7c99a;
+}
+.dark .tiptap pre .hljs-number,
+.dark .tiptap pre .hljs-symbol,
+.dark .tiptap pre .hljs-bullet {
+  color: #d7b46a;
+}
+.dark .tiptap pre .hljs-title,
+.dark .tiptap pre .hljs-title.function_,
+.dark .tiptap pre .hljs-function .hljs-title {
+  color: color-mix(in oklab, var(--page-accent, #c9b08b) 32%, #c9b08b);
+}
+.dark .tiptap pre .hljs-type,
+.dark .tiptap pre .hljs-built_in,
+.dark .tiptap pre .hljs-title.class_,
+.dark .tiptap pre .hljs-name,
+.dark .tiptap pre .hljs-tag {
+  color: #c4a882;
+}
+.dark .tiptap pre .hljs-attr,
+.dark .tiptap pre .hljs-variable,
+.dark .tiptap pre .hljs-property,
+.dark .tiptap pre .hljs-params {
+  color: #e6dcc8;
+}
+.dark .tiptap pre .hljs-deletion {
+  color: oklch(0.72 0.12 25);
+}
+.dark .tiptap pre .hljs-meta {
+  color: #a89d8a;
+}
+
+/* To-do lists */
+
+.tiptap ul[data-type='taskList'] {
+  padding-left: 0.1rem;
+}
+
+.tiptap ul[data-type='taskList'] > li::before {
+  content: none;
+}
+
+.tiptap ul[data-type='taskList'] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.tiptap ul[data-type='taskList'] li > label {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 1.7em;
+  user-select: none;
+}
+
+.tiptap ul[data-type='taskList'] li > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.tiptap ul[data-type='taskList'] input[type='checkbox'] {
+  appearance: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  border-radius: 0.28rem;
+  border: 1.5px solid color-mix(in oklab, var(--foreground) 32%, transparent);
+  background: var(--paper);
+  cursor: pointer;
+  display: grid;
+  place-content: center;
+  transition: background-color 120ms, border-color 120ms;
+}
+
+.tiptap ul[data-type='taskList'] input[type='checkbox']::after {
+  content: '';
+  width: 0.55rem;
+  height: 0.3rem;
+  border-left: 2px solid var(--paper);
+  border-bottom: 2px solid var(--paper);
+  transform: translateY(-1px) rotate(-45deg);
+  opacity: 0;
+}
+
+.tiptap ul[data-type='taskList'] input[type='checkbox']:checked {
+  background: var(--page-accent, var(--primary));
+  border-color: var(--page-accent, var(--primary));
+}
+
+.tiptap ul[data-type='taskList'] input[type='checkbox']:checked::after {
+  opacity: 1;
+}
+
+.tiptap ul[data-type='taskList'] input[type='checkbox']:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--ring) 60%, transparent);
+  outline-offset: 2px;
+}
+
+.tiptap[contenteditable='false'] ul[data-type='taskList'] input[type='checkbox'] {
+  cursor: default;
+  pointer-events: none;
+}
+
+.tiptap ul[data-type='taskList'] li[data-checked='true'] > div > p {
+  color: var(--muted-foreground);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in oklab, var(--foreground) 30%, transparent);
+}
+
+/* Toggles */
+
+.tiptap [data-type='details'] {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.15rem;
+  margin: 0.15rem 0;
+}
+
+.tiptap [data-type='details'] > button {
+  flex: none;
+  width: 1.35rem;
+  height: 1.7em;
+  display: grid;
+  place-content: center;
+  border-radius: 0.3rem;
+  color: var(--muted-foreground);
+  margin-left: -0.2rem;
+}
+
+.tiptap [data-type='details'] > button:hover {
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+  color: var(--foreground);
+}
+
+.tiptap [data-type='details'] > button::before {
+  content: '';
+  width: 0;
+  height: 0;
+  border-top: 0.28rem solid transparent;
+  border-bottom: 0.28rem solid transparent;
+  border-left: 0.42rem solid currentColor;
+  transition: transform 120ms ease;
+}
+
+.tiptap [data-type='details'].is-open > button::before {
+  transform: rotate(90deg);
+}
+
+.tiptap [data-type='details'] > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.tiptap [data-type='details'] summary {
+  display: block;
+  list-style: none;
+  font-weight: 500;
+}
+
+.tiptap [data-type='details'] summary::-webkit-details-marker {
+  display: none;
+}
+
+.tiptap [data-type='details'] summary:empty::before {
+  content: 'Toggle';
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+.tiptap [data-type='details'][data-level] > button {
+  margin-top: 0.15rem;
+}
+
+.tiptap [data-type='details'][data-level='1'] {
+  margin-top: 1.1rem;
+}
+.tiptap [data-type='details'][data-level='1'] summary {
+  font-size: 1.65rem;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+.tiptap [data-type='details'][data-level='1'] > button {
+  height: 2rem;
+}
+
+.tiptap [data-type='details'][data-level='2'] {
+  margin-top: 0.9rem;
+}
+.tiptap [data-type='details'][data-level='2'] summary {
+  font-size: 1.25rem;
+  font-weight: 620;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+}
+.tiptap [data-type='details'][data-level='2'] > button {
+  height: 1.6rem;
+}
+
+.tiptap [data-type='details'][data-level='3'] {
+  margin-top: 0.7rem;
+}
+.tiptap [data-type='details'][data-level='3'] summary {
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.tiptap [data-type='detailsContent'] {
+  padding-top: 0.1rem;
+}
+
+.tiptap [data-type='detailsContent'][hidden] {
+  display: none;
+}
+
+/* Callouts */
+
+.paper-callout {
+  --callout-bg: oklch(0.955 0.022 230);
+  --callout-ink: oklch(0.42 0.07 230);
+  display: flex;
+  gap: 0.6rem;
+  margin: 0.75rem 0;
+  padding: 0.7rem 0.9rem 0.7rem 0.75rem;
+  border-radius: 0.6rem;
+  background: var(--callout-bg);
+  border: 1px solid color-mix(in oklab, var(--callout-ink) 14%, transparent);
+}
+
+.paper-callout[data-kind='tip'] {
+  --callout-bg: oklch(0.955 0.024 140);
+  --callout-ink: oklch(0.42 0.06 140);
+}
+.paper-callout[data-kind='warning'] {
+  --callout-bg: oklch(0.96 0.04 90);
+  --callout-ink: oklch(0.5 0.08 75);
+}
+.paper-callout[data-kind='danger'] {
+  --callout-bg: oklch(0.95 0.03 12);
+  --callout-ink: oklch(0.48 0.1 12);
+}
+
+.dark .paper-callout {
+  --callout-bg: oklch(0.29 0.025 230);
+  --callout-ink: oklch(0.82 0.08 230);
+}
+.dark .paper-callout[data-kind='tip'] {
+  --callout-bg: oklch(0.29 0.025 140);
+  --callout-ink: oklch(0.84 0.06 140);
+}
+.dark .paper-callout[data-kind='warning'] {
+  --callout-bg: oklch(0.31 0.035 85);
+  --callout-ink: oklch(0.86 0.08 85);
+}
+.dark .paper-callout[data-kind='danger'] {
+  --callout-bg: oklch(0.3 0.035 12);
+  --callout-ink: oklch(0.84 0.08 12);
+}
+
+.paper-callout-icon {
+  flex: none;
+  color: var(--callout-ink);
+  height: 1.7em;
+  display: flex;
+  align-items: center;
+}
+
+.paper-callout-icon > button {
+  display: grid;
+  place-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin: 0 -0.2rem;
+  border-radius: 0.35rem;
+}
+
+.paper-callout-icon > button:hover,
+.paper-callout-icon > button[data-state='open'] {
+  background: color-mix(in oklab, var(--callout-ink) 12%, transparent);
+}
+
+.paper-callout-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.paper-callout-body > :first-child {
+  margin-top: 0;
+}
+
+.paper-callout-body > :last-child {
+  margin-bottom: 0;
+}
+
+.paper-callout-option[data-kind] svg {
+  color: var(--callout-ink);
+}
+.paper-callout-option {
+  --callout-ink: oklch(0.42 0.07 230);
+}
+.paper-callout-option[data-kind='tip'] {
+  --callout-ink: oklch(0.42 0.06 140);
+}
+.paper-callout-option[data-kind='warning'] {
+  --callout-ink: oklch(0.5 0.08 75);
+}
+.paper-callout-option[data-kind='danger'] {
+  --callout-ink: oklch(0.48 0.1 12);
+}
+.dark .paper-callout-option {
+  --callout-ink: oklch(0.82 0.08 230);
+}
+.dark .paper-callout-option[data-kind='tip'] {
+  --callout-ink: oklch(0.84 0.06 140);
+}
+.dark .paper-callout-option[data-kind='warning'] {
+  --callout-ink: oklch(0.86 0.08 85);
+}
+.dark .paper-callout-option[data-kind='danger'] {
+  --callout-ink: oklch(0.84 0.08 12);
+}
+
+/* Columns */
+
+.tiptap [data-type='columns'] {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  margin: 0.6rem 0;
+}
+
+.tiptap [data-type='column'] {
+  min-width: 0;
+  position: relative;
+}
+
+.tiptap[contenteditable='true'] [data-type='columns']:hover > [data-type='column'] {
+  box-shadow: inset 1px 0 0 transparent;
+}
+
+.tiptap[contenteditable='true'] [data-type='columns']:focus-within > [data-type='column'] + [data-type='column']::before {
+  content: '';
+  position: absolute;
+  left: -0.75rem;
+  top: 0.2rem;
+  bottom: 0.2rem;
+  border-left: 1px dashed color-mix(in oklab, var(--foreground) 14%, transparent);
+}
+
+.tiptap [data-type='column'] > :first-child {
+  margin-top: 0;
+}
+
+/* Tables */
+
+.tiptap .tableWrapper {
+  margin: 0.9rem 0;
+  overflow-x: auto;
+}
+
+.tiptap table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  margin: 0.9rem 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.tiptap .tableWrapper table {
+  margin: 0;
+}
+
+.tiptap td,
+.tiptap th {
+  position: relative;
+  min-width: 3.5rem;
+  border: 1px solid color-mix(in oklab, var(--foreground) 13%, transparent);
+  padding: 0.35rem 0.6rem;
+  vertical-align: top;
+  text-align: left;
+}
+
+.tiptap th {
+  font-weight: 600;
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 7%, var(--paper));
+}
+
+.tiptap td > p,
+.tiptap th > p {
+  margin: 0;
+}
+
+.tiptap .selectedCell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 16%, transparent);
+}
+
+.tiptap .column-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: -1px;
+  right: -2px;
+  width: 3px;
+  pointer-events: none;
+  background: color-mix(in oklab, var(--page-accent, var(--ring)) 70%, transparent);
+}
+
+.tiptap.resize-cursor {
+  cursor: col-resize;
+}
+
+/* Images */
+
+.paper-image {
+  display: flex;
+  flex-direction: column;
+}
+
+.paper-image[data-align='left'] {
+  align-items: flex-start;
+}
+.paper-image[data-align='center'] {
+  align-items: center;
+}
+.paper-image[data-align='right'] {
+  align-items: flex-end;
+}
+
+.paper-image figure {
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: inherit;
+}
+
+.paper-image-frame {
+  max-width: 100%;
+  border-radius: 0.45rem;
+  line-height: 0;
+}
+
+.paper-image-frame img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 0.45rem;
+}
+
+.paper-image-frame.is-selected img {
+  outline: 2px solid color-mix(in oklab, var(--page-accent, var(--ring)) 60%, transparent);
+  outline-offset: 2px;
+}
+
+.paper-image-handle {
+  position: absolute;
+  top: 50%;
+  width: 0.35rem;
+  height: 2.6rem;
+  max-height: 40%;
+  transform: translateY(-50%);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--paper) 85%, transparent);
+  border: 1px solid color-mix(in oklab, var(--foreground) 25%, transparent);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.18);
+  cursor: col-resize;
+  opacity: 0;
+  transition: opacity 120ms;
+  touch-action: none;
+}
+
+.paper-image-tools {
+  line-height: normal;
+  background: color-mix(in oklab, var(--paper) 88%, transparent);
+  border: 1px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+  color: var(--muted-foreground);
+  opacity: 0;
+  transition: opacity 120ms;
+  backdrop-filter: blur(6px);
+}
+
+.paper-image-tools button:hover {
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+}
+
+.paper-image-frame:hover .paper-image-handle,
+.paper-image-frame:hover .paper-image-tools,
+.paper-image-frame.is-selected .paper-image-handle,
+.paper-image-frame.is-selected .paper-image-tools,
+.paper-image-tools:focus-within {
+  opacity: 1;
+}
+
+.paper-image-caption {
+  display: block;
+  width: 100%;
+  max-width: 36rem;
+  margin-top: 0.35rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  text-align: center;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+
+.paper-image[data-align='left'] .paper-image-caption {
+  text-align: left;
+}
+.paper-image[data-align='right'] .paper-image-caption {
+  text-align: right;
+}
+
+input.paper-image-caption:placeholder-shown:not(:focus) {
+  opacity: 0;
+}
+
+.paper-image:hover input.paper-image-caption:placeholder-shown,
+.ProseMirror-selectednode input.paper-image-caption:placeholder-shown {
+  opacity: 0.7;
+}
+
+/* Table of contents */
+
+.tiptap .paper-toc ol {
+  list-style: none;
+  padding-left: 0;
+  margin: 0;
+}
+
+.paper-toc {
+  border-left: 2px solid color-mix(in oklab, var(--foreground) 10%, transparent);
+  padding-left: 0.35rem;
+}
+
+.paper-toc-link {
+  display: block;
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, var(--foreground) 18%, transparent);
+  text-underline-offset: 0.2em;
+}
+
+.paper-toc-link:hover {
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+
+/* Math */
+
+.tiptap .tiptap-mathematics-render {
+  border-radius: 0.3rem;
+}
+
+.tiptap .tiptap-mathematics-render--editable {
+  cursor: pointer;
+}
+
+.tiptap .tiptap-mathematics-render--editable:hover {
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+}
+
+.tiptap span.tiptap-mathematics-render {
+  padding: 0 0.1rem;
+}
+
+.tiptap [data-type='block-math'] {
+  margin: 0.8rem 0;
+  padding: 0.5rem 0;
+  overflow-x: auto;
+  text-align: center;
+}
+
+.tiptap .ProseMirror-selectednode.tiptap-mathematics-render,
+.tiptap .ProseMirror-selectednode > .tiptap-mathematics-render {
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 14%, transparent);
+}
+
+.tiptap .inline-math-error,
+.tiptap .block-math-error {
+  color: var(--destructive);
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+}
+
+.paper-math-preview {
+  background: color-mix(in oklab, var(--foreground) 4%, transparent);
+}
+
+/* Inline dates */
+
+.paper-date {
+  color: var(--ink-soft);
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+}
+
+button:hover > .paper-date {
+  background: color-mix(in oklab, var(--foreground) 10%, transparent);
+  color: var(--foreground);
+}
+
+/* Selected atoms (TOC, images, embeds) */
+
+.tiptap .ProseMirror-selectednode.paper-toc {
+  outline: none;
+}

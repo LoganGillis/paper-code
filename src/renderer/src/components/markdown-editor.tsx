@@ -8,17 +8,8 @@ import { getSchema, type AnyExtension } from '@tiptap/core'
 import type { Schema } from '@tiptap/pm/model'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import type { EditorProps } from '@tiptap/pm/view'
-import {
-  CaseSensitive,
-  ChartColumn,
-  ChevronDown,
-  ChevronUp,
-  FileCode2,
-  FileSpreadsheet,
-  FileText,
-  Link2,
-  X
-} from 'lucide-react'
+import { CaseSensitive, ChevronDown, ChevronUp, X } from 'lucide-react'
+import 'katex/dist/katex.min.css'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { ChartEmbed } from '@/components/md-chart-embed'
@@ -26,6 +17,15 @@ import { CsvEmbed } from '@/components/md-csv-embed'
 import { PageLink } from '@/components/md-page-link'
 import { RunnableCode } from '@/components/md-run-block'
 import { ScriptRun } from '@/components/md-script-run'
+import { PaperCallout } from '@/components/md-callout'
+import { PaperCodeBlock } from '@/components/md-code-block'
+import { PaperInlineDate } from '@/components/md-date'
+import { PaperImageView } from '@/components/md-image'
+import { LinkBubble } from '@/components/md-link-bubble'
+import { KATEX_OPTIONS, MathEditor, type MathTarget } from '@/components/md-math-editor'
+import { SlashMenu } from '@/components/md-slash'
+import { TableTools } from '@/components/md-table-tools'
+import { PaperTableOfContents } from '@/components/md-toc'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -35,7 +35,13 @@ import {
 } from '@/components/ui/context-menu'
 import { PagePickList } from '@/components/page-picker'
 import { fixDuplicateBlockIds } from '@/lib/block-ids'
+import { BlockKeys } from '@/lib/block-keys'
 import { createEchoGuard } from '@/lib/echo-guard'
+import { imageFiles } from '@/lib/image-data'
+import { insertImageFiles } from '@/lib/image-insert'
+import { linkAtSelection, place, type LinkTarget } from '@/lib/link-target'
+import { openLink } from '@/lib/links'
+import { modSymbol } from '@/lib/platform'
 import {
   HIGHLIGHT_COLORS,
   TEXT_COLORS,
@@ -44,22 +50,35 @@ import {
   withoutBlockIds
 } from '@/lib/markdown-doc'
 import { HighlightColor, TextColor } from '@/lib/markdown-marks'
+import { insertBlock } from '@/lib/md-commands'
+import { markdownBlocks, tableFromGrid, tsvGrid } from '@/lib/md-paste'
+import {
+  BlockMath,
+  Column,
+  Columns,
+  DetailsContent,
+  DetailsSummary,
+  InlineMath,
+  PaperDetails,
+  PaperTableCell,
+  PaperTableHeader,
+  PaperTaskItem,
+  Subscript,
+  Superscript,
+  Table,
+  TableRow,
+  TaskList
+} from '@/lib/md-schema'
 import { errorText, showError } from '@/lib/notify'
 import { filterPageHits } from '@/lib/pages'
 import { setRunContext } from '@/lib/run-context'
+import { SLASH_ITEMS, type SlashActions, type SlashItem } from '@/lib/slash-items'
+import { filterSlash } from '@/lib/slash-menu'
 import { wordAt } from '@/lib/spell-word'
+import { tableAtSelection, type TableTarget } from '@/lib/table-target'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
 import { api } from '@/lib/rpc'
-
-type SlashItem = {
-  title: string
-  hint?: string
-  group: string
-  aliases: string[]
-  icon?: React.ReactNode
-  run: (editor: Editor) => void
-}
 
 type Menu = {
   query: string
@@ -67,28 +86,87 @@ type Menu = {
   to: number
   index: number
   top: number
+  /** Where the menu's bottom goes when it opens above the caret. */
+  above: number
   left: number
   kind: 'slash' | 'wiki'
 }
 
 type SpellHit = { word: string; from: number; to: number; suggestions: string[] }
 
-function editorExtensions(compact: boolean, placeholder: string): AnyExtension[] {
-  const base = [
-    StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
-    Typography,
-    Placeholder.configure({ placeholder })
-  ]
-  if (compact) return base
+type MathClick = (kind: 'inline' | 'block', pos: number, latex: string) => void
+
+/** Per-editor callbacks the schema-level extensions reach back through. */
+type EditorHooks = { editMath: MathClick; setEditMath: (handler: MathClick) => void }
+
+function createHooks(): EditorHooks {
+  const hooks: EditorHooks = {
+    editMath: () => undefined,
+    setEditMath: (handler) => {
+      hooks.editMath = handler
+    }
+  }
+  return hooks
+}
+
+function editorExtensions(
+  compact: boolean,
+  placeholder: string,
+  hooks?: EditorHooks
+): AnyExtension[] {
+  if (compact) {
+    return [
+      StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
+      Typography,
+      Placeholder.configure({ placeholder })
+    ]
+  }
+  const mathClick =
+    (kind: 'inline' | 'block') =>
+    (node: { attrs: Record<string, unknown> }, pos: number): void =>
+      hooks?.editMath(kind, pos, String(node.attrs.latex ?? ''))
   return [
-    ...base,
+    StarterKit.configure({
+      heading: { levels: [1, 2, 3] },
+      codeBlock: false,
+      link: {
+        openOnClick: false,
+        autolink: true,
+        linkOnPaste: true,
+        defaultProtocol: 'https'
+      }
+    }),
+    // `^2` stays as typed: superscript and equations have their own syntax here.
+    Typography.configure({ superscriptTwo: false, superscriptThree: false }),
+    Placeholder.configure({ placeholder }),
+    PaperCodeBlock,
     RunnableCode,
     CsvEmbed,
     ChartEmbed,
     PageLink,
     ScriptRun,
     TextColor,
-    HighlightColor
+    HighlightColor,
+    TaskList,
+    PaperTaskItem,
+    Table.configure({ resizable: true, cellMinWidth: 60, allowTableNodeSelection: true }),
+    TableRow,
+    PaperTableHeader,
+    PaperTableCell,
+    PaperDetails,
+    DetailsSummary,
+    DetailsContent,
+    PaperCallout,
+    Columns,
+    Column,
+    PaperImageView,
+    PaperTableOfContents,
+    PaperInlineDate,
+    InlineMath.configure({ katexOptions: KATEX_OPTIONS, onClick: mathClick('inline') }),
+    BlockMath.configure({ katexOptions: KATEX_OPTIONS, onClick: mathClick('block') }),
+    Subscript,
+    Superscript,
+    BlockKeys
   ]
 }
 
@@ -108,108 +186,19 @@ function insideGrid(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('[data-csv-grid]') !== null
 }
 
-const slashItems: SlashItem[] = [
-  {
-    title: 'Text',
-    group: 'Text',
-    aliases: ['text', 'p'],
-    run: (editor) => editor.chain().focus().setParagraph().run()
-  },
-  {
-    title: 'Heading 1',
-    group: 'Text',
-    aliases: ['h1', 'heading'],
-    run: (editor) => editor.chain().focus().toggleHeading({ level: 1 }).run()
-  },
-  {
-    title: 'Heading 2',
-    group: 'Text',
-    aliases: ['h2'],
-    run: (editor) => editor.chain().focus().toggleHeading({ level: 2 }).run()
-  },
-  {
-    title: 'Heading 3',
-    group: 'Text',
-    aliases: ['h3'],
-    run: (editor) => editor.chain().focus().toggleHeading({ level: 3 }).run()
-  },
-  {
-    title: 'Bullet list',
-    group: 'Text',
-    aliases: ['ul', 'list', 'bullet'],
-    run: (editor) => editor.chain().focus().toggleBulletList().run()
-  },
-  {
-    title: 'Numbered list',
-    group: 'Text',
-    aliases: ['ol', 'number'],
-    run: (editor) => editor.chain().focus().toggleOrderedList().run()
-  },
-  {
-    title: 'Quote',
-    group: 'Text',
-    aliases: ['quote', 'blockquote'],
-    run: (editor) => editor.chain().focus().toggleBlockquote().run()
-  },
-  {
-    title: 'Divider',
-    group: 'Text',
-    aliases: ['hr', 'div', 'divider'],
-    run: (editor) => editor.chain().focus().setHorizontalRule().run()
-  },
-  {
-    title: 'Runnable script',
-    group: 'Paper',
-    aliases: ['run', 'js', 'ts', 'inline'],
-    icon: <FileCode2 className="size-3.5" />,
-    run: (editor) =>
-      editor
-        .chain()
-        .focus()
-        .insertContent({ type: 'runnableCode', attrs: { language: 'javascript' } })
-        .run()
-  },
-  {
-    title: 'Run a page',
-    group: 'Paper',
-    aliases: ['play', 'remote', 'script'],
-    icon: <FileCode2 className="size-3.5" />,
-    run: (editor) => editor.chain().focus().insertContent({ type: 'scriptRun' }).run()
-  },
-  {
-    title: 'Plain code',
-    group: 'Paper',
-    aliases: ['pre', 'fence', 'code'],
-    run: (editor) => editor.chain().focus().toggleCodeBlock().run()
-  },
-  {
-    title: 'CSV preview',
-    group: 'Paper',
-    aliases: ['csv', 'table', 'data'],
-    icon: <FileSpreadsheet className="size-3.5" />,
-    run: (editor) => editor.chain().focus().insertContent({ type: 'csvEmbed' }).run()
-  },
-  {
-    title: 'Chart',
-    group: 'Paper',
-    aliases: ['chart', 'graph', 'plot', 'viz'],
-    icon: <ChartColumn className="size-3.5" />,
-    run: (editor) => editor.chain().focus().insertContent({ type: 'chartEmbed' }).run()
-  },
-  {
-    title: 'Page link',
-    group: 'Paper',
-    aliases: ['link', 'page', 'ref'],
-    icon: <Link2 className="size-3.5" />,
-    run: (editor) => editor.chain().focus().insertContent({ type: 'pageLink' }).run()
+function ancestorNamed(editor: Editor, names: string[]): boolean {
+  const { $from } = editor.state.selection
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if (names.includes($from.node(depth).type.name)) return true
   }
-]
+  return false
+}
 
 function slashQuery(editor: Editor): { query: string; from: number; to: number } | null {
   const { $from } = editor.state.selection
   if ($from.parent.type.name !== 'paragraph') return null
   const text = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc')
-  const match = text.match(/(?:^|\s)\/([a-z0-9]*)$/i)
+  const match = text.match(/(?:^|\s)\/([a-z0-9][a-z0-9 -]{0,23})?$/i)
   if (!match) return null
   const to = $from.pos
   const from = to - match[0].trimStart().length
@@ -226,6 +215,20 @@ function wikiQuery(editor: Editor): { query: string; from: number; to: number } 
   const from = to - match[0].length
   return { query: match[1] ?? '', from, to }
 }
+
+const sameLink = (a: LinkTarget | null, b: LinkTarget | null): boolean =>
+  a === b ||
+  (!!a &&
+    !!b &&
+    a.from === b.from &&
+    a.to === b.to &&
+    a.href === b.href &&
+    a.top === b.top &&
+    a.left === b.left &&
+    a.editing === b.editing)
+
+const sameTable = (a: TableTarget | null, b: TableTarget | null): boolean =>
+  a === b || (!!a && !!b && a.key === b.key && a.top === b.top && a.left === b.left)
 
 export function MarkdownEditor({
   content,
@@ -250,12 +253,21 @@ export function MarkdownEditor({
   active?: boolean
   spellcheck?: boolean
 }): React.JSX.Element {
-  const { trees } = useWorkspace()
+  const { trees, pagesById, refreshTree } = useWorkspace()
   const [initial] = useState(() => loadDoc(content, schemaFor(compact)))
   const [problem, setProblem] = useState<string | null>(initial.problem)
   const [echo] = useState(() => createEchoGuard(content))
   const editable = !readOnly && !problem
-  const extensions = useMemo(() => editorExtensions(compact, placeholder), [compact, placeholder])
+  const [hooks] = useState(createHooks)
+  const extensions = useMemo(
+    () => editorExtensions(compact, placeholder, hooks),
+    [compact, placeholder, hooks]
+  )
+  const container = useRef<HTMLDivElement>(null)
+  const [link, setLink] = useState<LinkTarget | null>(null)
+  const [table, setTable] = useState<TableTarget | null>(null)
+  const [math, setMath] = useState<MathTarget | null>(null)
+  const linkEditRef = useRef(false)
   const [spell, setSpell] = useState<SpellHit | null>(null)
   const [findOpen, setFindOpen] = useState(false)
   const [findQuery, setFindQuery] = useState('')
@@ -267,6 +279,15 @@ export function MarkdownEditor({
 
   // The slash and [[ menus follow the caret, and only while this editor has focus in the open pane.
   const refreshMenu = (instance: Editor): void => {
+    const box = container.current
+    if (!compact && box && activeRef.current && !instance.isDestroyed) {
+      const focused = instance.view.hasFocus()
+      const nextLink = focused && !linkEditRef.current ? linkAtSelection(instance, box) : null
+      if (!linkEditRef.current)
+        setLink((current) => (sameLink(current, nextLink) ? current : nextLink))
+      const nextTable = focused && instance.isEditable ? tableAtSelection(instance, box) : null
+      setTable((current) => (sameTable(current, nextTable) ? current : nextTable))
+    }
     if (!activeRef.current || !instance.isEditable || !instance.view.hasFocus()) {
       setMenu(null)
       return
@@ -283,7 +304,7 @@ export function MarkdownEditor({
       return
     }
     const coords = instance.view.coordsAtPos(next.to)
-    const parent = instance.view.dom.getBoundingClientRect()
+    const parent = (container.current ?? instance.view.dom).getBoundingClientRect()
     setMenu((current) => ({
       ...next,
       index:
@@ -291,6 +312,7 @@ export function MarkdownEditor({
           ? current.index
           : 0,
       top: coords.bottom - parent.top + 6,
+      above: coords.top - parent.top - 6,
       left: coords.left - parent.left
     }))
   }
@@ -303,10 +325,35 @@ export function MarkdownEditor({
       handleKeyDown: (_view, event) => menuKeysRef.current(event),
       // An embedded CSV grid handles its own clicks; ProseMirror selecting the node steals focus.
       handleDOMEvents: { mousedown: (_view, event) => insideGrid(event.target) },
-      transformPasted: (slice) => cleanPastedSlice(slice)
+      transformPasted: (slice) => cleanPastedSlice(slice),
+      handleClick: compact
+        ? undefined
+        : (_view, _pos, event) => {
+            // Links open on ⌘-click (Ctrl-click) while editing, and on a plain click when locked.
+            const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null
+            if (!anchor || event.button !== 0) return false
+            if (!(event.metaKey || event.ctrlKey)) return false
+            event.preventDefault()
+            openLink(anchor.getAttribute('href') ?? '')
+            return true
+          },
+      handlePaste: compact ? undefined : (view, event) => pasteRef.current(view, event),
+      handleDrop: compact
+        ? undefined
+        : (view, event, _slice, moved) => {
+            if (moved || !view.editable) return false
+            const files = imageFiles(event.dataTransfer?.files)
+            if (files.length === 0 || !editorRef.current) return false
+            event.preventDefault()
+            const at = view.posAtCoords({ left: event.clientX, top: event.clientY })
+            void insertImageFiles(editorRef.current, files, at?.pos)
+            return true
+          }
     }),
     [compact]
   )
+  const editorRef = useRef<Editor | null>(null)
+  const pasteRef = useRef<(view: Editor['view'], event: ClipboardEvent) => boolean>(() => false)
 
   const editor = useEditor({
     extensions,
@@ -314,6 +361,7 @@ export function MarkdownEditor({
     editable,
     editorProps,
     onCreate: ({ editor: instance }) => {
+      editorRef.current = instance as Editor
       const fix = fixDuplicateBlockIds(instance.state)
       if (fix) instance.view.dispatch(fix.setMeta('addToHistory', false))
     },
@@ -356,38 +404,93 @@ export function MarkdownEditor({
   }, [compact, content, echo, editor])
 
   const slashMatches = useMemo(() => {
-    if (!menu || menu.kind !== 'slash') return []
-    const q = menu.query.toLowerCase()
-    const items = compact
-      ? slashItems.filter(
-          (item) =>
-            !item.aliases.some((alias) =>
-              ['run', 'csv', 'chart', 'link', 'play', 'remote', 'script'].includes(alias)
-            )
-        )
-      : slashItems
-    return items.filter(
-      (item) =>
-        !q ||
-        item.title.toLowerCase().includes(q) ||
-        item.aliases.some((alias) => alias.startsWith(q)) ||
-        item.group.toLowerCase().startsWith(q)
-    )
-  }, [compact, menu])
+    if (!menu || menu.kind !== 'slash' || !editor) return []
+    return filterSlash(SLASH_ITEMS, menu.query, {
+      compact,
+      inCell: ancestorNamed(editor, ['tableCell', 'tableHeader']),
+      inColumn: ancestorNamed(editor, ['column'])
+    })
+  }, [compact, editor, menu])
 
   const wikiMatches = useMemo(() => {
     if (!menu || menu.kind !== 'wiki') return []
     return filterPageHits(trees, menu.query)
   }, [menu, trees])
 
+  const placeAtCaret = useCallback((): { top: number; left: number } => {
+    const box = container.current
+    if (!editor || !box) return { top: 0, left: 0 }
+    const coords = editor.view.coordsAtPos(editor.state.selection.from)
+    const outer = box.getBoundingClientRect()
+    return {
+      top: coords.bottom - outer.top + 6,
+      left: Math.max(0, Math.min(coords.left - outer.left, outer.width - 360))
+    }
+  }, [editor])
+
+  const addSubPage = useCallback(async (): Promise<void> => {
+    if (!editor || !spaceId) return
+    const folderId = (pageId && pagesById[pageId]?.folderId) || null
+    try {
+      const created = await api.pages.create({
+        spaceId,
+        folderId,
+        type: 'markdown',
+        title: 'Untitled'
+      })
+      await refreshTree(spaceId)
+      if (editor.isDestroyed || !editor.isEditable) return
+      editor
+        .chain()
+        .focus()
+        .insertContent([
+          { type: 'pageLink', attrs: { pageId: created.id } },
+          { type: 'text', text: ' ' }
+        ])
+        .run()
+    } catch (cause) {
+      showError(errorText(cause, 'Could not create the page'))
+    }
+  }, [editor, pageId, pagesById, refreshTree, spaceId])
+
+  const slashActions = useMemo<SlashActions>(
+    () => ({
+      editMath: (kind) => setMath({ kind, pos: null, latex: '', ...placeAtCaret() }),
+      addSubPage: () => void addSubPage()
+    }),
+    [addSubPage, placeAtCaret]
+  )
+
+  const saveMath = (target: MathTarget, latex: string): void => {
+    setMath(null)
+    if (!editor) return
+    const type = target.kind === 'inline' ? 'inlineMath' : 'blockMath'
+    if (target.pos === null) {
+      if (latex) insertBlock(editor, { type, attrs: { latex } })
+      else editor.commands.focus()
+      return
+    }
+    const node = editor.state.doc.nodeAt(target.pos)
+    if (!node || node.type.name !== type) return
+    const chain = editor.chain().focus()
+    if (!latex) chain.deleteRange({ from: target.pos, to: target.pos + node.nodeSize }).run()
+    else
+      chain
+        .command(({ tr }) => {
+          tr.setNodeMarkup(target.pos!, undefined, { ...node.attrs, latex })
+          return true
+        })
+        .run()
+  }
+
   const applySlash = useCallback(
     (item: SlashItem): void => {
       if (!editor || !menu) return
       editor.chain().focus().deleteRange({ from: menu.from, to: menu.to }).run()
-      item.run(editor)
+      item.run(editor, slashActions)
       setMenu(null)
     },
-    [editor, menu]
+    [editor, menu, slashActions]
   )
 
   const applyWiki = useCallback(
@@ -478,7 +581,75 @@ export function MarkdownEditor({
   }, [active, compact, editor])
 
   useEffect(() => {
+    hooks.setEditMath((kind, pos, latex) => {
+      if (!editor?.isEditable) return
+      const dom = editor.view.nodeDOM(pos)
+      const box = container.current
+      if (!(dom instanceof HTMLElement) || !box) return
+      const rect = dom.getBoundingClientRect()
+      const outer = box.getBoundingClientRect()
+      setMath({
+        kind,
+        pos,
+        latex,
+        top: rect.bottom - outer.top + 6,
+        left: Math.max(0, Math.min(rect.left - outer.left, outer.width - 360))
+      })
+    })
+    pasteRef.current = (view, event) => {
+      if (!editor || !view.editable) return false
+      const data = event.clipboardData
+      if (!data) return false
+      const files = imageFiles(data.files)
+      if (files.length > 0) {
+        event.preventDefault()
+        void insertImageFiles(editor, files)
+        return true
+      }
+      const { $from } = view.state.selection
+      if ($from.parent.type.spec.code) return false
+      const html = data.getData('text/html')
+      const text = data.getData('text/plain')
+      if (!text || /<table[\s>]/i.test(html) || html.includes('data-pm-slice')) {
+        return false
+      }
+      if (ancestorNamed(editor, ['tableCell', 'tableHeader'])) return false
+      const grid = tsvGrid(text)
+      if (grid) {
+        editor.chain().focus().insertContent(tableFromGrid(grid)).run()
+        return true
+      }
+      if (html) return false
+      const blocks = markdownBlocks(text)
+      if (!blocks) return false
+      return editor.chain().focus().insertContent(blocks).run()
+    }
+  })
+
+  useEffect(() => {
     menuKeysRef.current = (event) => {
+      if (
+        !compact &&
+        editor?.isEditable &&
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'k'
+      ) {
+        // ⌘K links the selection (or edits the link at the caret); with nothing selected it is
+        // left for page search.
+        const box = container.current
+        const { from, to } = editor.state.selection
+        const current = box ? linkAtSelection(editor, box) : null
+        if (!box || (from === to && !current)) return false
+        event.preventDefault()
+        event.stopPropagation()
+        linkEditRef.current = true
+        setLink(
+          current ? { ...current, editing: true } : place(editor.view, box, from, to, '', true)
+        )
+        return true
+      }
       if (!menu) return false
       if (event.key === 'Escape') {
         setMenu(null)
@@ -486,6 +657,12 @@ export function MarkdownEditor({
       }
       const count = menu.kind === 'slash' ? slashMatches.length : wikiMatches.length
       if (count === 0) return false
+      if (menu.kind === 'slash' && (event.key === 'Home' || event.key === 'End')) {
+        setMenu((current) =>
+          current ? { ...current, index: event.key === 'Home' ? 0 : count - 1 } : current
+        )
+        return true
+      }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         const delta = event.key === 'ArrowDown' ? 1 : -1
         setMenu((current) =>
@@ -533,8 +710,13 @@ export function MarkdownEditor({
     editor.commands.focus()
   }
 
+  const closeLink = (): void => {
+    linkEditRef.current = false
+    setLink(null)
+  }
+
   return (
-    <div className="relative">
+    <div className="relative" ref={container}>
       {findOpen && !compact ? (
         <div className="paper-float absolute top-0 right-0 z-20 flex items-center gap-1 p-2">
           <Input
@@ -694,6 +876,28 @@ export function MarkdownEditor({
               >
                 {'</>'}
               </ContextMenuItem>
+              <ContextMenuItem
+                disabled={!editable}
+                title="Superscript"
+                className={cn(
+                  'size-8 justify-center p-0 font-serif text-[14px]',
+                  editor?.isActive('superscript') && 'bg-accent'
+                )}
+                onSelect={() => editor?.chain().focus().toggleMark('superscript').run()}
+              >
+                x<sup>2</sup>
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={!editable}
+                title="Subscript"
+                className={cn(
+                  'size-8 justify-center p-0 font-serif text-[14px]',
+                  editor?.isActive('subscript') && 'bg-accent'
+                )}
+                onSelect={() => editor?.chain().focus().toggleMark('subscript').run()}
+              >
+                x<sub>2</sub>
+              </ContextMenuItem>
             </div>
             <div className="mt-1 flex items-center justify-between">
               {TEXT_COLORS.map((item) => (
@@ -746,6 +950,26 @@ export function MarkdownEditor({
                 </ContextMenuItem>
               ))}
             </div>
+            <ContextMenuItem
+              disabled={!editable}
+              className="mt-1 h-7 justify-between px-2"
+              onSelect={() => {
+                const box = container.current
+                if (!editor || !box) return
+                const { from, to } = editor.state.selection
+                const current = linkAtSelection(editor, box)
+                if (from === to && !current) return
+                linkEditRef.current = true
+                setLink(
+                  current
+                    ? { ...current, editing: true }
+                    : place(editor.view, box, from, to, '', true)
+                )
+              }}
+            >
+              Link
+              <span className="text-[11px] text-muted-foreground">{modSymbol()} K</span>
+            </ContextMenuItem>
             <ContextMenuSeparator className="-mx-1.5 my-1.5" />
             <div className="flex items-center">
               <ContextMenuItem
@@ -773,41 +997,34 @@ export function MarkdownEditor({
         </ContextMenu>
       )}
       {editable && menu && menu.kind === 'slash' && slashMatches.length > 0 ? (
-        <div
-          className="absolute z-20 max-h-64 w-56 overflow-y-auto rounded-lg border bg-popover py-1 shadow-md"
-          style={{ top: menu.top, left: menu.left }}
-          onWheel={(event) => event.stopPropagation()}
-          onMouseDown={(event) => event.preventDefault()}
-        >
-          {slashMatches.map((item, index) => {
-            const prev = slashMatches[index - 1]
-            return (
-              <div key={item.title}>
-                {item.group !== prev?.group ? (
-                  <p className="px-3 pt-2 pb-1 text-[10px] font-medium tracking-[0.14em] text-muted-foreground uppercase">
-                    {item.group}
-                  </p>
-                ) : null}
-                <button
-                  type="button"
-                  className={cn(
-                    'flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm',
-                    index === menu.index ? 'bg-accent' : 'hover:bg-accent/70'
-                  )}
-                  onMouseDown={(event) => {
-                    event.preventDefault()
-                    applySlash(item)
-                  }}
-                >
-                  <span className="text-muted-foreground">
-                    {item.icon ?? <FileText className="size-3.5" />}
-                  </span>
-                  {item.title}
-                </button>
-              </div>
-            )
-          })}
-        </div>
+        <SlashMenu
+          items={slashMatches}
+          index={Math.min(menu.index, slashMatches.length - 1)}
+          filtering={menu.query.trim().length > 0}
+          top={menu.top}
+          above={menu.above}
+          left={menu.left}
+          onPick={applySlash}
+          onHover={(index) => setMenu((current) => (current ? { ...current, index } : current))}
+        />
+      ) : null}
+      {editor && link && !menu && !math ? (
+        <LinkBubble editor={editor} target={link} onClose={closeLink} />
+      ) : null}
+      {editor && editable && table && !menu && !math ? (
+        <TableTools editor={editor} target={table} />
+      ) : null}
+      {editor && editable && math ? (
+        <MathEditor
+          key={`${math.kind}-${math.pos}`}
+          target={math}
+          onSave={(latex) => saveMath(math, latex)}
+          onRemove={() => saveMath(math, '')}
+          onClose={() => {
+            setMath(null)
+            editor.commands.focus()
+          }}
+        />
       ) : null}
       {editable && menu && menu.kind === 'wiki' ? (
         <div
