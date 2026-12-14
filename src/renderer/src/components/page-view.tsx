@@ -1,18 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorView } from '@codemirror/view'
 import { toast } from 'sonner'
-import {
-  ArrowLeft,
-  Braces,
-  ChartColumn,
-  ClipboardPaste,
-  Eraser,
-  PanelBottom,
-  Plus,
-  SquareArrowOutUpRight,
-  Table2,
-  X
-} from 'lucide-react'
+import { ArrowLeft, Braces, ChartColumn, ClipboardPaste, Plus, Table2, X } from 'lucide-react'
 import { defaultPageTitle } from '@shared/titles'
 import { ICON_ACCENT } from '@shared/icons'
 import { PAGE_TYPES } from '@shared/page-types'
@@ -46,9 +35,9 @@ import { RunButton } from '@/components/run-button'
 import { cn } from '@/lib/utils'
 import { EditorBar, EditorBarButton, Segmented } from '@/components/editor-bar'
 import { PageActions } from '@/components/page-actions'
-import { RunOutput } from '@/components/run-output'
+import { OutputDock } from '@/components/output-panel'
 import { useSavedFlash } from '@/components/saved-flash'
-import { usePopoutOutput } from '@/lib/output-popout'
+import { useRunClock } from '@/lib/run-clock'
 
 function descriptionHasText(content: string): boolean {
   try {
@@ -201,10 +190,7 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
   const [restored, setRestored] = useState(0)
   const runner = useRunPage({ tabId: page.id, shared: true })
   const { run, running } = runner
-  const [consoleHeight, setConsoleHeight] = useState(() => {
-    const stored = Number(window.localStorage.getItem('paper.consoleHeight'))
-    return Number.isFinite(stored) && stored >= 88 ? stored : 144
-  })
+  const { execute, timing } = useRunClock(runner)
   const blockRef = useMemo(() => parseBlockPageId(page.id), [page.id])
   const parentPage = blockRef ? (pagesById[blockRef.pageId] ?? null) : null
   const saveSource = useCallback(
@@ -388,18 +374,6 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
     return () => window.removeEventListener('keydown', onKey)
   }, [active, blockRef, flash, flushAll, flushSave, page.id])
 
-  const output = usePopoutOutput(
-    {
-      key: page.id,
-      title,
-      accent: page.iconColor,
-      run,
-      running
-    },
-    runner.clear
-  )
-
-  const { execute } = runner
   const onRun = useCallback(async () => {
     if (page.type !== 'javascript' && page.type !== 'typescript') return
     await execute({
@@ -633,7 +607,18 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
               onRun={() => void onRun()}
             />
           </EditorBar>
-          <div className="min-h-0 flex-1 overflow-hidden">
+          <OutputDock
+            id={page.id}
+            title={title}
+            accent={page.iconColor}
+            run={run}
+            running={running}
+            timing={timing}
+            onClear={runner.clear}
+            spaceId={page.spaceId}
+            folderId={page.folderId}
+            saveTitle={parentPage?.title ?? title}
+          >
             <CodeEditor
               active={active}
               accent={page.iconColor}
@@ -651,95 +636,7 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
                 saveContent(content)
               }}
             />
-          </div>
-          {output.popped ? (
-            <section className="flex h-10 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-sidebar/50 px-4">
-              <p className="text-[12px] text-muted-foreground">Output is in its own window.</p>
-              <div className="flex items-center gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-6 text-muted-foreground [&_svg]:size-3.5"
-                  aria-label="Show output window"
-                  onClick={output.show}
-                >
-                  <SquareArrowOutUpRight />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-6 text-muted-foreground [&_svg]:size-3.5"
-                  aria-label="Dock output"
-                  onClick={output.dock}
-                >
-                  <PanelBottom />
-                </Button>
-              </div>
-            </section>
-          ) : (
-            <>
-              <div
-                className="console-resizer shrink-0"
-                onMouseDown={(event) => {
-                  event.preventDefault()
-                  const startY = event.clientY
-                  const startH = consoleHeight
-                  const onMove = (move: MouseEvent): void => {
-                    const next = Math.min(420, Math.max(88, startH + (startY - move.clientY)))
-                    setConsoleHeight(next)
-                    window.localStorage.setItem('paper.consoleHeight', String(next))
-                  }
-                  const onUp = (): void => {
-                    window.removeEventListener('mousemove', onMove)
-                    window.removeEventListener('mouseup', onUp)
-                  }
-                  window.addEventListener('mousemove', onMove)
-                  window.addEventListener('mouseup', onUp)
-                }}
-              />
-              <section
-                className="shrink-0 overflow-auto bg-sidebar/50 px-4 py-2 shadow-[inset_0_10px_12px_-12px_rgb(0_0_0/0.28)] select-text"
-                style={{ height: consoleHeight }}
-              >
-                <div className="mb-1 flex items-center justify-between">
-                  <p className="font-mono text-[11px] tracking-wide text-muted-foreground uppercase">
-                    Output
-                  </p>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-6 text-muted-foreground [&_svg]:size-3.5"
-                      aria-label="Pop out output"
-                      onClick={output.pop}
-                    >
-                      <SquareArrowOutUpRight />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-6 text-muted-foreground [&_svg]:size-3.5"
-                      aria-label="Clear output"
-                      onClick={runner.clear}
-                    >
-                      <Eraser />
-                    </Button>
-                  </div>
-                </div>
-                {!run ? (
-                  <p className="font-mono text-sm text-muted-foreground">
-                    Run the snippet to see logs here.
-                  </p>
-                ) : (
-                  <RunOutput run={run} />
-                )}
-              </section>
-            </>
-          )}
+          </OutputDock>
         </div>
       ) : null}
     </article>

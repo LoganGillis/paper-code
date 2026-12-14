@@ -1,1 +1,47 @@
 /* The output panel and its docking. */
+
+/* The inset shadow sits on the edge that meets the editor. */
+.output-panel {
+  box-shadow: inset 0 10px 12px -12px rgb(0 0 0 / 0.28);
+}
+
+.output-panel[data-side='left'] {
+  box-shadow: inset -10px 0 12px -12px rgb(0 0 0 / 0.28);
+}
+
+.output-panel[data-side='right'] {
+  box-shadow: inset 10px 0 12px -12px rgb(0 0 0 / 0.28);
+}
+
+.output-rail-label {
+  writing-mode: vertical-rl;
+}
+
+.console-resizer {
+  touch-action: none;
+}
+
+.console-resizer[data-orientation='vertical'] {
+  width: 7px;
+  height: auto;
+  cursor: col-resize;
+}
+
+.console-resizer:focus-visible {
+  outline: none;
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 40%, transparent);
+}
+
+/* Console text keeps the spacing it was printed with; wrapping is the reader's choice. */
+.output-lines[data-wrap='on'] :is(p, pre) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.output-lines[data-wrap='off'] :is(p, pre) {
+  white-space: pre;
+}
+
+.output-lines[data-wrap='off'] pre {
+  overflow-x: visible;
+}
