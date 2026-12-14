@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { OutputSnapshot } from '@shared/api'
 
 export function usePopoutOutput(
@@ -40,17 +40,26 @@ export function usePopoutOutput(
   useEffect(() => {
     if (!popped) return
     window.api.updateOutput(snapshotRef.current)
-  }, [popped, snapshot.key, snapshot.title, snapshot.accent, snapshot.run, snapshot.running])
+  }, [
+    popped,
+    snapshot.key,
+    snapshot.title,
+    snapshot.accent,
+    snapshot.run,
+    snapshot.running,
+    snapshot.timing?.startedAt,
+    snapshot.timing?.ms
+  ])
 
-  const pop = (): void => {
+  const pop = useCallback((): void => {
     void window.api.openOutput(snapshotRef.current).then(() => setPopped(true))
-  }
-  const show = (): void => {
+  }, [])
+  const show = useCallback((): void => {
     void window.api.openOutput(snapshotRef.current)
-  }
-  const dock = (): void => {
+  }, [])
+  const dock = useCallback((): void => {
     void window.api.dockOutput(snapshotRef.current.key)
-  }
+  }, [])
 
   return { popped, pop, show, dock }
 }
