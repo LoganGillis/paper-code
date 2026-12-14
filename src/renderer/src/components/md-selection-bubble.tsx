@@ -100,7 +100,9 @@ export function SelectionBubble({
       const end = editor.view.coordsAtPos(to, -1)
       const rect = outer.getBoundingClientRect()
       const left = start.top === end.top ? (start.left + end.right) / 2 : start.left + 120
-      const below = start.top - rect.top < 52
+      // Above the selection unless the scrolling pane would cut it off.
+      const view = outer.closest('.overflow-auto')?.getBoundingClientRect() ?? rect
+      const below = start.top - view.top < 52
       setPlace({
         top: below ? end.bottom - rect.top + 8 : start.top - rect.top - 8,
         left: left - rect.left,
