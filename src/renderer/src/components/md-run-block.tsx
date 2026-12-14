@@ -49,7 +49,8 @@ export const RunnableCode = Node.create({
   },
 
   parseHTML() {
-    return [{ tag: 'pre[data-type="runnableCode"]' }]
+    // Ahead of StarterKit's plain `pre` rule, or a pasted run block turns into a code block.
+    return [{ tag: 'pre[data-type="runnableCode"]', priority: 60 }]
   },
 
   renderHTML({ HTMLAttributes }) {
