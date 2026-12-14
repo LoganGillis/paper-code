@@ -22,6 +22,8 @@ import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/empty-state'
 import { CodeEditor } from '@/components/code-editor'
 import { createDebouncer, type DebouncedSave } from '@/lib/debounced-save'
+import { ErrorBoundary } from '@/components/error-boundary'
+import { PAGE_TITLE_MAX } from '@/lib/pages'
 import { jumpTo, replaceDoc } from '@/lib/editor-jump'
 import { undoWrite } from '@/lib/undo-write'
 import { resolveJsonFormat, resolveJsonPaste } from '@/lib/json-actions'
@@ -34,7 +36,7 @@ import { MarkdownEditor } from '@/components/markdown-editor'
 import { DeskBlotter } from '@/components/desk-blotter'
 import { isDeskPageId } from '@/lib/desk'
 import { isGuidePageId } from '@/lib/guide'
-import { parseBlockPageId } from '@/lib/run-block'
+import { blockText, findRunBlock, parseBlockPageId } from '@/lib/run-block'
 import { loadChartSpec, saveChartSpec, type ChartSpec } from '@/lib/chart-data'
 import { clearRunDraft, setRunDraft } from '@/lib/run-drafts'
 import { useRunPage } from '@/lib/run-page'
@@ -64,22 +66,32 @@ function descriptionHasText(content: string): boolean {
 
 function DescriptionField({
   content,
+  readOnly,
+  busy,
   onChange
 }: {
   content: string
+  readOnly: boolean
+  /** True while this field's own edits are still being saved. */
+  busy: () => boolean
   onChange: (value: string) => void
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const filled = descriptionHasText(content)
   const [open, setOpen] = useState(filled)
   const [draft, setDraft] = useState(content)
+  const draftRef = useRef(content)
   const [shouldFocus, setShouldFocus] = useState(false)
 
+  // Text from elsewhere replaces the draft; the echo of this field's own save does not.
   useEffect(() => {
+    if (busy() || content === draftRef.current) return
+    draftRef.current = content
     setDraft(content)
     if (descriptionHasText(content)) setOpen(true)
-  }, [content])
+  }, [busy, content])
 
   if (!open) {
+    if (readOnly) return null
     return (
       <button
         type="button"
@@ -108,11 +120,13 @@ function DescriptionField({
       }}
     >
       <MarkdownEditor
-        content={content}
+        content={draft}
         compact
+        readOnly={readOnly}
         restoreFocus={shouldFocus}
-        placeholder="Add a description or instructions"
+        placeholder={readOnly ? '' : 'Add a description or instructions'}
         onChange={(value) => {
+          draftRef.current = value
           setDraft(value)
           onChange(value)
         }}
@@ -121,16 +135,34 @@ function DescriptionField({
   )
 }
 
+/** `save` should be stable: a new one starts a new debouncer (the old one flushes first). */
 function useDebouncedSaver(
   pageId: string,
-  save: (id: string, content: string) => Promise<void>
+  save: (id: string, content: string) => Promise<boolean>
 ): DebouncedSave {
-  const debouncer = useMemo(() => createDebouncer(400), [])
-  // Leaving the page (or switching it) saves what is pending instead of dropping it.
-  useEffect(() => () => debouncer.flush(), [debouncer, pageId])
-  return Object.assign((content: string) => debouncer.run(() => void save(pageId, content)), {
-    cancel: debouncer.cancel
-  })
+  const saver = useMemo(() => {
+    const debouncer = createDebouncer(400)
+    const run = (content: string): void =>
+      debouncer.run(async () => {
+        let saved: boolean
+        try {
+          saved = await save(pageId, content)
+        } catch (cause) {
+          showError(errorText(cause, 'Could not save the page'))
+          throw cause
+        }
+        // The save already showed why; this tells flush() callers it failed.
+        if (!saved) throw new Error('The page was not saved.')
+      })
+    return Object.assign(run, {
+      cancel: debouncer.cancel,
+      flush: debouncer.flush,
+      busy: debouncer.busy
+    })
+  }, [pageId, save])
+  // Leaving the page saves what is pending instead of dropping it.
+  useEffect(() => () => void saver.flush().catch(() => undefined), [saver])
+  return saver
 }
 
 function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.Element {
@@ -145,39 +177,127 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
     selectPage,
     saveBlockContent,
     flushSave,
+    restorePageVersion,
     createPage
   } = useWorkspace()
   const { flash } = useSavedFlash()
   const preview = useJsonPreview()
   const jsonViewRef = useRef<EditorView | null>(null)
   const [title, setTitle] = useState(page.title)
+  const titleRef = useRef(page.title)
+  const savedTitleRef = useRef(page.title)
+  // `source` is what the editor shows; `page.content` is what was last stored.
   const [source, setSource] = useState(page.content)
-  const sourceRef = useRef(source)
-  useEffect(() => {
-    sourceRef.current = source
-  }, [source])
+  const sourceRef = useRef(page.content)
+  const edit = useCallback((next: string) => {
+    sourceRef.current = next
+    setSource(next)
+  }, [])
+  const typeTitle = useCallback((next: string) => {
+    titleRef.current = next
+    setTitle(next)
+  }, [])
+  const [restored, setRestored] = useState(0)
   const runner = useRunPage({ tabId: page.id, shared: true })
   const { run, running } = runner
   const [consoleHeight, setConsoleHeight] = useState(() => {
     const stored = Number(window.localStorage.getItem('paper.consoleHeight'))
     return Number.isFinite(stored) && stored >= 88 ? stored : 144
   })
-  const blockRef = parseBlockPageId(page.id)
+  const blockRef = useMemo(() => parseBlockPageId(page.id), [page.id])
   const parentPage = blockRef ? (pagesById[blockRef.pageId] ?? null) : null
-  const saveContent = useDebouncedSaver(page.id, async (id, content) => {
-    if (blockRef) {
-      await saveBlockContent(blockRef.pageId, blockRef.blockId, { source: content })
+  const saveSource = useCallback(
+    async (id: string, content: string): Promise<boolean> => {
+      if (blockRef) {
+        return saveBlockContent(blockRef.pageId, blockRef.blockId, { source: content })
+      }
+      const saved = await savePageContent(id, content)
+      if (saved) clearRunDraft(id, content)
+      return saved
+    },
+    [blockRef, saveBlockContent, savePageContent]
+  )
+  const saveContent = useDebouncedSaver(page.id, saveSource)
+  const saveDescription = useDebouncedSaver(page.id, savePageDescription)
+
+  // Stored text replaces the editor's only when it came from elsewhere (a write-back, another
+  // pane, a restore). The echo of this pane's own save, or text typed since, wins.
+  useEffect(() => {
+    if (blockRef || saveContent.busy() || page.content === sourceRef.current) return
+    edit(page.content)
+  }, [blockRef, edit, page.content, saveContent])
+
+  // A block page follows later edits to its block in the page it came from.
+  const parentContent = parentPage?.content
+  const seenParent = useRef(parentContent)
+  useEffect(() => {
+    if (!blockRef || parentContent === undefined || parentContent === seenParent.current) return
+    seenParent.current = parentContent
+    if (saveContent.busy()) return
+    const block = findRunBlock(parentContent, blockRef.blockId)
+    if (!block) return
+    const text = blockText(block)
+    if (text !== sourceRef.current) edit(text)
+  }, [blockRef, edit, parentContent, saveContent])
+
+  useEffect(() => {
+    savedTitleRef.current = page.title
+    typeTitle(page.title)
+  }, [page.title, typeTitle])
+
+  const commitTitle = useCallback(async (): Promise<void> => {
+    const next = titleRef.current.trim()
+    if (next === savedTitleRef.current) return
+    if (!next) {
+      typeTitle(savedTitleRef.current)
       return
     }
-    await savePageContent(id, content)
-    clearRunDraft(id, content)
-  })
-  const saveDescription = useDebouncedSaver(page.id, savePageDescription)
+    if (!(await renamePage(page.id, next))) typeTitle(savedTitleRef.current)
+  }, [page.id, renamePage, typeTitle])
+
+  /** Saves everything typed here that has not been saved yet; rejects if a save failed. */
+  const flushAll = useCallback(
+    () =>
+      Promise.all([saveContent.flush(), saveDescription.flush(), commitTitle()]).then(
+        () => undefined
+      ),
+    [commitTitle, saveContent, saveDescription]
+  )
+
+  // Closing or reloading the window, or quitting, saves first.
+  useEffect(() => {
+    const flush = (): Promise<void> => flushAll().catch(() => undefined)
+    const onLeave = (): void => void flush()
+    window.addEventListener('beforeunload', onLeave)
+    window.addEventListener('pagehide', onLeave)
+    const off = window.api?.onFlushSaves?.(flush)
+    return () => {
+      window.removeEventListener('beforeunload', onLeave)
+      window.removeEventListener('pagehide', onLeave)
+      off?.()
+    }
+  }, [flushAll])
+
+  // Closing the tab keeps a title that is still being typed.
+  useEffect(() => () => void commitTitle(), [commitTitle])
+
+  const restoreVersion = useCallback(
+    async (versionId: string): Promise<boolean> => {
+      // Unsaved typing lands first, so the snapshot the restore takes includes it.
+      await flushAll().catch(() => undefined)
+      const updated = await restorePageVersion(page.id, versionId)
+      if (!updated) return false
+      edit(updated.content)
+      setRestored((count) => count + 1)
+      return true
+    },
+    [edit, flushAll, page.id, restorePageVersion]
+  )
 
   const writeJson = useCallback(
     (next: string, message: string) => {
-      const previous = source
-      setSource(next)
+      const previous = sourceRef.current
+      edit(next)
       replaceDoc(jsonViewRef.current, next)
       saveContent(next)
       clearError()
@@ -191,10 +311,13 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
             // Drop the pending save of `next`, or it lands after this and redoes the change.
             cancelPending: saveContent.cancel,
             apply: (text) => {
-              setSource(text)
+              edit(text)
               replaceDoc(jsonViewRef.current, text)
             },
-            save: (text) => savePageContent(page.id, text)
+            save: async (text) => {
+              saveContent(text)
+              await saveContent.flush()
+            }
           })
         } catch (cause) {
           showError(errorText(cause, 'Could not undo'))
@@ -203,7 +326,7 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
         if (!done) toast.info('Not undone: the page has changed since.')
       })
     },
-    [page.id, saveContent, savePageContent, source]
+    [edit, saveContent]
   )
 
   const pasteJson = useCallback(async () => {
@@ -216,9 +339,7 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
     }
     const next = await resolveJsonPaste(raw, preview, {
       onCsv: (csv) => {
-        void createPage(page.spaceId, 'csv', defaultPageTitle('csv'), csv).catch((cause) =>
-          showError(errorText(cause, 'Could not make a table'))
-        )
+        void createPage(page.spaceId, 'csv', defaultPageTitle('csv'), csv)
       },
       onText: (text) => writeJson(text, 'Pasted as text')
     })
@@ -226,12 +347,16 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
   }, [createPage, page.spaceId, preview, writeJson])
 
   const formatJson = useCallback(async () => {
-    const next = await resolveJsonFormat(source, preview, (offset) =>
+    const next = await resolveJsonFormat(sourceRef.current, preview, (offset) =>
       jumpTo(jsonViewRef.current, offset)
     )
     if (next != null) writeJson(next, 'Formatted JSON')
-  }, [preview, source, writeJson])
-  const locked = isGuidePageId(page.id) || page.locked
+  }, [preview, writeJson])
+  const locked =
+    isGuidePageId(page.id) ||
+    page.locked ||
+    Boolean(parentPage?.locked) ||
+    Boolean(blockRef && isGuidePageId(blockRef.pageId))
   const isCode = page.type === 'javascript' || page.type === 'typescript'
   const language = page.type === 'typescript' ? 'typescript' : 'javascript'
   const isCsv = page.type === 'csv'
@@ -243,25 +368,25 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
   const [chartSpec, setChartSpec] = useState<ChartSpec | null>(() => loadChartSpec(page.id))
 
   useEffect(() => {
-    setTitle(page.title)
-  }, [page.title])
-
-  useEffect(() => {
-    setSource(page.content)
-  }, [page.id, page.content])
-
-  useEffect(() => {
     if (!active) return
     const onKey = (event: KeyboardEvent): void => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
       if (event.key.toLowerCase() !== 's') return
       event.preventDefault()
-      if (isGuidePageId(page.id) || blockRef) return
-      void flushSave(page.id).then(() => flash())
+      if (isGuidePageId(page.id)) return
+      void (async () => {
+        // The snapshot must hold what was just typed; a failed save has already said why.
+        try {
+          await flushAll()
+        } catch {
+          return
+        }
+        if (await flushSave(blockRef?.pageId ?? page.id)) flash()
+      })()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [active, blockRef, flash, flushSave, page.id])
+  }, [active, blockRef, flash, flushAll, flushSave, page.id])
 
   const output = usePopoutOutput(
     {
@@ -329,11 +454,9 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
               aria-label="Page title"
               className="w-full min-w-0 bg-transparent text-[2.2rem] leading-[1.15] font-semibold tracking-[-0.04em] outline-none placeholder:text-muted-foreground/70"
               placeholder="Untitled"
-              onChange={(event) => setTitle(event.target.value)}
-              onBlur={() => {
-                const next = title.trim()
-                if (next && next !== page.title) void renamePage(page.id, next)
-              }}
+              maxLength={PAGE_TITLE_MAX}
+              onChange={(event) => typeTitle(event.target.value)}
+              onBlur={() => void commitTitle()}
               onKeyDown={(event) => {
                 if (event.key !== 'Enter') return
                 event.preventDefault()
@@ -342,12 +465,19 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
             />
           )
         }
-        actions={blockRef || isGuidePageId(page.id) ? null : <PageActions page={page} />}
+        actions={
+          blockRef || isGuidePageId(page.id) ? null : (
+            <PageActions page={page} onRestoreVersion={restoreVersion} />
+          )
+        }
         state={
           toolPage && !blockRef ? (
             <DescriptionField
+              key={restored}
               content={page.description}
-              onChange={(description) => saveDescription(description)}
+              readOnly={locked}
+              busy={saveDescription.busy}
+              onChange={saveDescription}
             />
           ) : null
         }
@@ -356,14 +486,17 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
       {page.type === 'markdown' ? (
         <div className="min-h-0 w-full max-w-3xl flex-1 overflow-auto px-10 pr-12 pb-8">
           <MarkdownEditor
-            content={page.content}
+            content={source}
             restoreFocus={active && preserveEditorFocus}
             pageId={page.id}
             spaceId={page.spaceId}
             readOnly={locked}
             spellcheck={page.spellcheck}
             placeholder={locked ? '' : undefined}
-            onChange={(content) => saveContent(content)}
+            onChange={(content) => {
+              edit(content)
+              saveContent(content)
+            }}
             active={active}
           />
         </div>
@@ -387,15 +520,17 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
           {csvView === 'table' ? (
             <CsvEditor
               active={active}
-              content={source || page.content}
+              content={source}
+              readOnly={locked}
               onChange={(next) => {
-                setSource(next)
+                if (locked) return
+                edit(next)
                 saveContent(next)
               }}
             />
           ) : (
             <CsvChart
-              content={source || page.content}
+              content={source}
               spec={chartSpec ?? undefined}
               accent={page.iconColor}
               height={320}
@@ -413,7 +548,7 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
           <EditorBar type="json">
             <EditorBarButton
               className="text-muted-foreground"
-              disabled={page.locked}
+              disabled={locked}
               aria-label="Paste JSON from clipboard"
               onClick={() => void pasteJson()}
             >
@@ -422,7 +557,7 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
             </EditorBarButton>
             <EditorBarButton
               className="text-muted-foreground"
-              disabled={page.locked}
+              disabled={locked}
               aria-label="Format JSON"
               onClick={() => void formatJson()}
             >
@@ -436,14 +571,15 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
               accent={page.iconColor}
               restoreFocus={active && preserveEditorFocus}
               value={source}
-              readOnly={page.locked}
+              readOnly={locked}
               language="json"
-              onFormat={() => void formatJson()}
+              onFormat={locked ? undefined : () => void formatJson()}
               onEditorView={(view) => {
                 jsonViewRef.current = view
               }}
               onChange={(content) => {
-                setSource(content)
+                if (locked) return
+                edit(content)
                 saveContent(content)
               }}
             />
@@ -452,7 +588,7 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
                 icon={Braces}
                 className="pointer-events-none absolute inset-0"
                 action={
-                  page.locked ? null : (
+                  locked ? null : (
                     <Button
                       type="button"
                       variant="outline"
@@ -483,7 +619,7 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
                 { id: 'javascript', label: 'JavaScript' },
                 { id: 'typescript', label: 'TypeScript' }
               ]}
-              disabled={blockRef ? isGuidePageId(blockRef.pageId) : locked}
+              disabled={locked}
               onChange={(id) =>
                 void (blockRef
                   ? saveBlockContent(blockRef.pageId, blockRef.blockId, { language: id })
@@ -504,10 +640,11 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
               restoreFocus={active && preserveEditorFocus}
               onRun={() => void onRun()}
               value={source}
-              readOnly={Boolean(blockRef && isGuidePageId(blockRef.pageId)) || page.locked}
+              readOnly={locked}
               language={language}
               onChange={(content) => {
-                setSource(content)
+                if (locked) return
+                edit(content)
                 if (!blockRef) setRunDraft(page.id, content)
                 saveContent(content)
               }}
@@ -620,7 +757,11 @@ export function PageView(): React.JSX.Element {
   }
 
   const main = (
-    <div className="relative min-h-0 min-w-0 flex-1" onMouseDown={() => setPaneFocus('main')}>
+    <div
+      className="relative min-h-0 min-w-0 flex-1"
+      onMouseDown={() => setPaneFocus('main')}
+      onFocus={() => setPaneFocus('main')}
+    >
       {tabs.map((tab) => {
         const tabPage = pagesById[tab.pageId]
         if (!tabPage && !isDeskPageId(tab.pageId)) return null
@@ -632,11 +773,13 @@ export function PageView(): React.JSX.Element {
             className={cn('absolute inset-0 min-h-0 bg-paper', active ? 'z-10' : 'hidden')}
             aria-hidden={!active}
           >
-            {isDeskPageId(tab.pageId) ? (
-              <DeskBlotter active={active && paneFocus === 'main'} />
-            ) : tabPage ? (
-              <PagePane page={tabPage} active={active && paneFocus === 'main'} />
-            ) : null}
+            <ErrorBoundary label="This page">
+              {isDeskPageId(tab.pageId) ? (
+                <DeskBlotter active={active && paneFocus === 'main'} />
+              ) : tabPage ? (
+                <PagePane page={tabPage} active={active && paneFocus === 'main'} />
+              ) : null}
+            </ErrorBoundary>
           </div>
         )
       })}
@@ -673,6 +816,7 @@ export function PageView(): React.JSX.Element {
         className="relative min-h-0 shrink-0 overflow-hidden border-l border-border/60 bg-paper"
         style={{ width: besideWidth }}
         onMouseDown={() => setPaneFocus('beside')}
+        onFocus={() => setPaneFocus('beside')}
       >
         <Button
           type="button"
@@ -684,7 +828,10 @@ export function PageView(): React.JSX.Element {
         >
           <X className="size-3.5" />
         </Button>
-        <PagePane page={besidePage} active={paneFocus === 'beside'} />
+        {/* Keyed by page: undo, run output, and views belong to one page. */}
+        <ErrorBoundary key={besidePage.id} label="This page">
+          <PagePane page={besidePage} active={paneFocus === 'beside'} />
+        </ErrorBoundary>
       </div>
     </div>
   )

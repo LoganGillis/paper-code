@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { IconColorId, IconName } from '@shared/icons'
 import type { Page, PageType, Space, SpaceTree, TabRef } from '@shared/api'
+import { lockedMessage } from '@shared/locks'
 import { api } from '@/lib/rpc'
 import { DESK_PAGE_ID, buildDeskPage, isDeskPageId } from '@/lib/desk'
 import { GUIDE_PAGE_ID, buildGuidePage, isGuidePageId } from '@/lib/guide'
@@ -9,8 +10,21 @@ import { jsonFileContent, resolveJsonPaste } from '@/lib/json-actions'
 import { useJsonPreview } from '@/lib/json-preview'
 import { clearError, errorText, showError, showUndo } from '@/lib/notify'
 import { defaultPageTitle } from '@shared/titles'
-import { collectPages, pagesInFolder } from '@/lib/pages'
 import {
+  NAME_MAX,
+  PAGE_TITLE_MAX,
+  collectPages,
+  folderInTree,
+  folderWithin,
+  pageState,
+  pagesInFolder,
+  patchTreePage,
+  spaceOfFolder,
+  spaceOfPage
+} from '@/lib/pages'
+import { readIdList, readTabRef, readTabRefs } from '@/lib/stored'
+import {
+  blockPageId,
   blockText,
   buildBlockPage,
   findRunBlock,
@@ -30,10 +44,26 @@ const PAGE_KEY = 'paper.activePageId'
 const TABS_KEY = 'paper.tabs'
 const OPEN_SPACES_KEY = 'paper.openSpaces'
 const BESIDE_KEY = 'paper.beside'
+const PINNED_KEY = 'paper.pinnedTabs'
 
 function pinDesk(tabs: TabRef[], hostSpace: string): TabRef[] {
   const rest = tabs.filter((tab) => !isDeskPageId(tab.pageId))
   return [{ pageId: DESK_PAGE_ID, spaceId: hostSpace }, ...rest]
+}
+
+function isLockedPageId(id: string): boolean {
+  return isGuidePageId(id) || isDeskPageId(id) || isGuideDataPageId(id) || isBlockPageId(id)
+}
+
+function blockLanguage(node: { attrs?: Record<string, unknown> }): 'javascript' | 'typescript' {
+  return node.attrs?.language === 'typescript' ? 'typescript' : 'javascript'
+}
+
+/** Main rejects longer names; say so here instead of showing its validation error. */
+function tooLong(value: string, max: number, what: string): boolean {
+  if (value.length <= max) return false
+  showError(`${what} can be at most ${max} characters.`)
+  return true
 }
 
 type WorkspaceContextValue = {
@@ -59,11 +89,12 @@ type WorkspaceContextValue = {
     source: string
     newTab?: boolean
   }) => void
+  /** Writes a run block back into its page; false (after showing why) when it could not. */
   saveBlockContent: (
     parentId: string,
     blockId: string,
     patch: { source?: string; language?: 'javascript' | 'typescript' }
-  ) => Promise<void>
+  ) => Promise<boolean>
   preserveEditorFocus: boolean
   closeTab: (pageId: string) => void
   beside: TabRef | null
@@ -95,20 +126,23 @@ type WorkspaceContextValue = {
   togglePinTab: (pageId: string) => void
   exportBackup: () => Promise<void>
   importBackup: () => Promise<void>
-  flushSave: (id: string) => Promise<void>
+  /** Snapshots the page once its queued saves have landed; false (after showing why) on failure. */
+  flushSave: (id: string) => Promise<boolean>
   updatePageFlags: (id: string, flags: { locked?: boolean; spellcheck?: boolean }) => Promise<void>
-  restorePageVersion: (id: string, versionId: string) => Promise<void>
+  /** The restored page, or null (after showing why) when it could not be restored. */
+  restorePageVersion: (id: string, versionId: string) => Promise<Page | null>
   changePageType: (id: string, type: PageType) => Promise<void>
   selectFolder: (spaceId: string, folderId: string | null) => void
   createSpace: (name: string) => Promise<void>
   createFolder: (spaceId: string, name: string, parentId?: string | null) => Promise<void>
+  /** The new page, or null (after showing why) when it could not be made. */
   createPage: (
     spaceId: string,
     type: PageType,
     title: string,
     content?: string,
     options?: SelectPageOptions
-  ) => Promise<Page>
+  ) => Promise<Page | null>
   importCsv: (spaceId: string, options?: SelectPageOptions) => Promise<void>
   pasteJsonFromClipboard: (spaceId: string, options?: SelectPageOptions) => Promise<void>
   duplicateSpace: (id: string) => Promise<void>
@@ -116,9 +150,12 @@ type WorkspaceContextValue = {
   duplicatePage: (id: string) => Promise<void>
   renameSpace: (id: string, name: string) => Promise<void>
   renameFolder: (id: string, name: string) => Promise<void>
-  renamePage: (id: string, title: string) => Promise<void>
-  savePageContent: (id: string, content: string) => Promise<void>
-  savePageDescription: (id: string, description: string) => Promise<void>
+  /** False (after showing why) when the title was not saved. */
+  renamePage: (id: string, title: string) => Promise<boolean>
+  /** False (after showing why) when the content was not saved. */
+  savePageContent: (id: string, content: string) => Promise<boolean>
+  /** False (after showing why) when the description was not saved. */
+  savePageDescription: (id: string, description: string) => Promise<boolean>
   updateSpaceAppearance: (
     id: string,
     appearance: { icon: IconName; iconColor: IconColorId }
@@ -144,38 +181,38 @@ const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
 export function WorkspaceProvider({ children }: { children: React.ReactNode }): React.JSX.Element {
   const [ready, setReady] = useState(false)
   const preview = useJsonPreview()
+  // Each piece of state has a ref that is updated first, so actions read the latest value
+  // and never run side effects inside state updaters.
   const [spaces, setSpaces] = useState<Space[]>([])
+  const spacesRef = useRef<Space[]>([])
   const [trees, setTrees] = useState<Record<string, SpaceTree>>({})
+  const treesRef = useRef<Record<string, SpaceTree>>({})
   const [spaceId, setSpaceId] = useState<string | null>(null)
+  const spaceIdRef = useRef<string | null>(null)
   const [page, setPage] = useState<Page | null>(null)
+  const pageRef = useRef<Page | null>(null)
   const [pagesById, setPagesById] = useState<Record<string, Page>>({})
-  const pagesByIdRef = useRef(pagesById)
+  const pagesByIdRef = useRef<Record<string, Page>>({})
   const [tabs, setTabs] = useState<TabRef[]>([])
+  const tabsRef = useRef<TabRef[]>([])
   const [openSpaceIds, setOpenSpaceIds] = useState<string[]>([])
+  const openSpacesRef = useRef<string[]>([])
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
+  const activeFolderRef = useRef<string | null>(null)
   const [runningPageIds, setRunningPageIds] = useState<string[]>([])
   const [preserveEditorFocus, setPreserveEditorFocus] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
   const [showTrash, setShowTrash] = useState(false)
-  const [pinnedTabIds, setPinnedTabIds] = useState<string[]>(() => {
-    try {
-      const stored = window.localStorage.getItem('paper.pinnedTabs')
-      return stored ? (JSON.parse(stored) as string[]) : []
-    } catch {
-      return []
-    }
-  })
+  const [pinnedTabIds, setPinnedTabIds] = useState<string[]>(() =>
+    readIdList(window.localStorage.getItem(PINNED_KEY))
+  )
+  const pinnedRef = useRef(pinnedTabIds)
   const [beside, setBeside] = useState<TabRef | null>(null)
+  const besideRef = useRef<TabRef | null>(null)
   const [paneFocus, setPaneFocus] = useState<'main' | 'beside'>('main')
-  const selectPageRef = useRef<
-    (id: string, spaceId: string, options?: SelectPageOptions) => Promise<void>
-  >(async () => undefined)
-  const pageRef = useRef<Page | null>(null)
+  const writes = useRef(new Map<string, Promise<void>>())
+  const selecting = useRef(0)
   const booted = useRef(false)
-
-  useEffect(() => {
-    pageRef.current = page
-  }, [page])
 
   const setPageRunning = useCallback((id: string, running: boolean) => {
     setRunningPageIds((current) => {
@@ -184,79 +221,313 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
     })
   }, [])
 
-  const storePage = useCallback((next: Page) => {
-    setPagesById((current) => {
-      const updated = { ...current, [next.id]: next }
-      pagesByIdRef.current = updated
-      return updated
-    })
+  const hostSpace = useCallback(
+    (): string => spaceIdRef.current ?? spacesRef.current[0]?.id ?? '',
+    []
+  )
+
+  const commitTabs = useCallback((next: TabRef[]) => {
+    tabsRef.current = next
+    setTabs(next)
+    window.localStorage.setItem(TABS_KEY, JSON.stringify(next))
   }, [])
 
-  const patchPage = useCallback((id: string, patch: Partial<Page>) => {
-    setPagesById((current) => {
-      const prev = current[id]
-      if (!prev) return current
-      const updated = { ...current, [id]: { ...prev, ...patch } }
-      pagesByIdRef.current = updated
-      return updated
-    })
-    setPage((current) => (current?.id === id ? { ...current, ...patch } : current))
+  const commitBeside = useCallback((next: TabRef | null) => {
+    besideRef.current = next
+    setBeside(next)
+    if (next) {
+      window.localStorage.setItem(BESIDE_KEY, JSON.stringify(next))
+    } else {
+      window.localStorage.removeItem(BESIDE_KEY)
+      setPaneFocus('main')
+    }
   }, [])
 
-  const dropPages = useCallback((ids: string[]) => {
-    setPagesById((current) => {
-      const next = { ...current }
-      for (const id of ids) delete next[id]
-      pagesByIdRef.current = next
-      return next
-    })
+  const commitOpenSpaces = useCallback((next: string[]) => {
+    openSpacesRef.current = next
+    setOpenSpaceIds(next)
+    window.localStorage.setItem(OPEN_SPACES_KEY, JSON.stringify(next))
   }, [])
 
-  const refreshTree = useCallback(async (id: string): Promise<SpaceTree> => {
-    const next = await api.spaces.getTree({ id })
-    setTrees((current) => ({ ...current, [id]: next }))
-    return next
+  const openSpace = useCallback(
+    (id: string) => {
+      if (!openSpacesRef.current.includes(id)) commitOpenSpaces([...openSpacesRef.current, id])
+    },
+    [commitOpenSpaces]
+  )
+
+  const commitTrees = useCallback((next: Record<string, SpaceTree>) => {
+    treesRef.current = next
+    setTrees(next)
   }, [])
 
-  const refreshSpaces = useCallback(async () => {
-    const list = await api.spaces.list()
-    setSpaces(list)
-    const loaded = await Promise.all(list.map((space) => api.spaces.getTree({ id: space.id })))
-    const nextTrees: Record<string, SpaceTree> = {}
-    for (const tree of loaded) nextTrees[tree.space.id] = tree
-    setTrees(nextTrees)
-    return { list, trees: nextTrees }
+  const setFolder = useCallback((folderId: string | null) => {
+    activeFolderRef.current = folderId
+    setActiveFolderId(folderId)
   }, [])
 
-  const isLockedPageId = (id: string): boolean =>
-    isGuidePageId(id) || isDeskPageId(id) || isGuideDataPageId(id) || isBlockPageId(id)
+  /** Makes `next` the current space. A selected folder never carries over from another space. */
+  const enterSpace = useCallback(
+    (next: string | null, folderId?: string | null) => {
+      const changed = next !== spaceIdRef.current
+      spaceIdRef.current = next
+      setSpaceId(next)
+      if (next) window.localStorage.setItem(SPACE_KEY, next)
+      if (folderId !== undefined) setFolder(folderId)
+      else if (changed) setFolder(null)
+    },
+    [setFolder]
+  )
 
-  const openDesk = useCallback(() => {
-    const host = spaceId ?? spaces[0]?.id ?? ''
-    const desk = buildDeskPage(host)
-    storePage(desk)
-    setPage(desk)
-    setActiveFolderId(null)
-    window.localStorage.setItem(PAGE_KEY, DESK_PAGE_ID)
-    setTabs((current) => {
-      const nextTabs = pinDesk(current, host)
-      window.localStorage.setItem(TABS_KEY, JSON.stringify(nextTabs))
-      return nextTabs
-    })
-  }, [spaceId, spaces, storePage])
+  const showPage = useCallback((next: Page) => {
+    pageRef.current = next
+    setPage(next)
+  }, [])
 
-  const rememberGuideData = useCallback(
-    (hostSpace: string) => {
-      for (const extra of buildGuideDataPages(hostSpace)) storePage(extra)
+  const storePage = useCallback(
+    (next: Page) => {
+      pagesByIdRef.current = { ...pagesByIdRef.current, [next.id]: next }
+      setPagesById(pagesByIdRef.current)
+      if (pageRef.current?.id === next.id) showPage(next)
+    },
+    [showPage]
+  )
+
+  /** Stores a page returned by a metadata change, keeping the text this window already has. */
+  const storeMeta = useCallback(
+    (updated: Page) => {
+      const cached = pagesByIdRef.current[updated.id]
+      storePage(
+        cached ? { ...updated, content: cached.content, description: cached.description } : updated
+      )
     },
     [storePage]
   )
 
+  const patchPage = useCallback(
+    (id: string, patch: Partial<Page>) => {
+      const cached = pagesByIdRef.current[id]
+      if (cached) {
+        storePage({ ...cached, ...patch })
+        return
+      }
+      const current = pageRef.current
+      if (current?.id === id) showPage({ ...current, ...patch })
+    },
+    [showPage, storePage]
+  )
+
+  const dropPages = useCallback((ids: string[]) => {
+    if (!ids.some((id) => id in pagesByIdRef.current)) return
+    const next = { ...pagesByIdRef.current }
+    for (const id of ids) delete next[id]
+    pagesByIdRef.current = next
+    setPagesById(next)
+  }, [])
+
+  /** Runs `task` after the writes already queued for page `id`, so they land in order. */
+  const queueWrite = useCallback(<T,>(id: string, task: () => Promise<T>): Promise<T> => {
+    const before = writes.current.get(id) ?? Promise.resolve()
+    const run = before.then(task)
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    )
+    writes.current.set(id, tail)
+    void tail.then(() => {
+      if (writes.current.get(id) === tail) writes.current.delete(id)
+    })
+    return run
+  }, [])
+
+  /** Bumps a page's `updatedAt` in its tree so the desk's Recent list follows edits. */
+  const touchTree = useCallback(
+    (updated: Page) => {
+      const tree = treesRef.current[updated.spaceId]
+      if (!tree) return
+      const next = patchTreePage(tree, updated.id, { updatedAt: updated.updatedAt })
+      if (next !== tree) commitTrees({ ...treesRef.current, [updated.spaceId]: next })
+    },
+    [commitTrees]
+  )
+
+  const refreshTree = useCallback(
+    async (id: string): Promise<SpaceTree | null> => {
+      try {
+        const next = await api.spaces.getTree({ id })
+        commitTrees({ ...treesRef.current, [id]: next })
+        return next
+      } catch (cause) {
+        showError(errorText(cause, 'Could not refresh the sidebar'))
+        return null
+      }
+    },
+    [commitTrees]
+  )
+
+  const refreshSpaces = useCallback(async () => {
+    const list = await api.spaces.list()
+    const loaded = await Promise.all(list.map((space) => api.spaces.getTree({ id: space.id })))
+    const nextTrees: Record<string, SpaceTree> = {}
+    for (const tree of loaded) nextTrees[tree.space.id] = tree
+    spacesRef.current = list
+    setSpaces(list)
+    commitTrees(nextTrees)
+    return { list, trees: nextTrees }
+  }, [commitTrees])
+
+  const openDesk = useCallback(() => {
+    const host = hostSpace()
+    const desk = buildDeskPage(host)
+    storePage(desk)
+    showPage(desk)
+    setFolder(null)
+    window.localStorage.setItem(PAGE_KEY, DESK_PAGE_ID)
+    commitTabs(pinDesk(tabsRef.current, host))
+  }, [commitTabs, hostSpace, setFolder, showPage, storePage])
+
+  const rememberGuideData = useCallback(
+    (host: string) => {
+      for (const extra of buildGuideDataPages(host)) storePage(extra)
+    },
+    [storePage]
+  )
+
+  /** The tabs after showing `id`: it replaces the current tab unless asked for a new one. */
+  const placeTab = useCallback(
+    (id: string, nextSpaceId: string, newTab: boolean): TabRef[] => {
+      const current = tabsRef.current
+      if (isDeskPageId(id) || current.some((tab) => tab.pageId === id)) {
+        return pinDesk(current, nextSpaceId)
+      }
+      const activeId = pageRef.current?.id
+      const canReplace = Boolean(
+        activeId &&
+        !isDeskPageId(activeId) &&
+        !newTab &&
+        !pinnedRef.current.includes(activeId) &&
+        current.some((tab) => tab.pageId === activeId)
+      )
+      if (!canReplace || !activeId) {
+        return pinDesk([...current, { pageId: id, spaceId: nextSpaceId }], nextSpaceId)
+      }
+      // A block page reads and writes the page it opened from, so that one stays cached.
+      if (parseBlockPageId(id)?.pageId !== activeId) dropPages([activeId])
+      return pinDesk(
+        current.map((tab) =>
+          tab.pageId === activeId ? { pageId: id, spaceId: nextSpaceId } : tab
+        ),
+        nextSpaceId
+      )
+    },
+    [dropPages]
+  )
+
+  /** Like `selectPage`, but throws when the page cannot be opened. */
+  const openPage = useCallback(
+    async (id: string, nextSpaceId: string, options?: SelectPageOptions) => {
+      const ticket = ++selecting.current
+      const newTab = Boolean(options?.newTab)
+      const active = document.activeElement
+      setPreserveEditorFocus(
+        Boolean(
+          active?.closest('.cm-editor') ||
+          active?.closest('.tiptap') ||
+          (active instanceof HTMLInputElement && active.getAttribute('aria-label') === 'Page title')
+        )
+      )
+      if (isGuidePageId(id)) {
+        const host =
+          nextSpaceId && !isGuidePageId(nextSpaceId) && !isDeskPageId(nextSpaceId)
+            ? nextSpaceId
+            : hostSpace()
+        if (!host) return
+        const nextTabs = placeTab(GUIDE_PAGE_ID, host, newTab)
+        const guide = buildGuidePage(host)
+        storePage(guide)
+        rememberGuideData(host)
+        showPage(guide)
+        window.localStorage.setItem(PAGE_KEY, GUIDE_PAGE_ID)
+        commitTabs(nextTabs)
+        return
+      }
+      if (isDeskPageId(id)) {
+        openDesk()
+        return
+      }
+      const block = parseBlockPageId(id)
+      if (block) {
+        let parent = pagesByIdRef.current[block.pageId]
+        if (!parent) {
+          await writes.current.get(block.pageId)
+          parent = await api.pages.get({ id: block.pageId })
+          if (ticket !== selecting.current) return
+          storePage(parent)
+        }
+        // openRunBlock stores the block as the inline editor shows it; the cached parent may
+        // not have that text yet.
+        const fromDoc = findRunBlock(parent.content, block.blockId)
+        const next =
+          pagesByIdRef.current[id] ??
+          (fromDoc
+            ? buildBlockPage(parent, block.blockId, blockLanguage(fromDoc), blockText(fromDoc))
+            : buildBlockPage(parent, block.blockId, 'javascript', ''))
+        const nextTabs = placeTab(id, parent.spaceId, newTab)
+        storePage(next)
+        showPage(next)
+        if (besideRef.current?.pageId === block.pageId) commitBeside(null)
+        window.localStorage.setItem(PAGE_KEY, id)
+        commitTabs(nextTabs)
+        return
+      }
+      const cached = pagesByIdRef.current[id]
+      let next = cached
+      if (!next) {
+        // A save still on its way for this page lands before it is read back.
+        await writes.current.get(id)
+        next = await api.pages.get({ id })
+        if (ticket !== selecting.current) return
+      }
+      const nextTabs = placeTab(id, nextSpaceId, newTab)
+      if (!cached) storePage(next)
+      showPage(next)
+      enterSpace(nextSpaceId, next.folderId)
+      setPaneFocus('main')
+      if (besideRef.current?.pageId === id) commitBeside(null)
+      window.localStorage.setItem(PAGE_KEY, id)
+      commitTabs(nextTabs)
+      openSpace(nextSpaceId)
+    },
+    [
+      commitBeside,
+      commitTabs,
+      enterSpace,
+      hostSpace,
+      openDesk,
+      openSpace,
+      placeTab,
+      rememberGuideData,
+      showPage,
+      storePage
+    ]
+  )
+
+  const selectPage = useCallback(
+    async (id: string, nextSpaceId: string, options?: SelectPageOptions) => {
+      try {
+        await openPage(id, nextSpaceId, options)
+      } catch (cause) {
+        showError(errorText(cause, 'Could not open the page'))
+      }
+    },
+    [openPage]
+  )
+
   const openGuide = useCallback(() => {
-    const hostSpace = spaceId ?? spaces[0]?.id
-    if (!hostSpace) return
-    void selectPageRef.current(GUIDE_PAGE_ID, hostSpace, { newTab: true })
-  }, [spaceId, spaces])
+    const host = hostSpace()
+    if (!host) return
+    void selectPage(GUIDE_PAGE_ID, host, { newTab: true })
+  }, [hostSpace, selectPage])
 
   const openRunBlock = useCallback(
     (input: {
@@ -286,11 +557,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         createdAt: '',
         updatedAt: ''
       }
-      const virtual = buildBlockPage(host, input.blockId, input.language, input.source)
-      storePage(virtual)
-      void selectPageRef.current(virtual.id, input.spaceId, { newTab: input.newTab })
+      storePage(buildBlockPage(host, input.blockId, input.language, input.source))
+      void selectPage(blockPageId(input.pageId, input.blockId), input.spaceId, {
+        newTab: input.newTab
+      })
     },
-    [storePage]
+    [selectPage, storePage]
   )
 
   const saveBlockContent = useCallback(
@@ -298,198 +570,107 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       parentId: string,
       blockId: string,
       patch: { source?: string; language?: 'javascript' | 'typescript' }
-    ) => {
-      if (isLockedPageId(parentId)) return
-      const parent =
-        pagesByIdRef.current[parentId] ?? (await api.pages.get({ id: parentId }).catch(() => null))
-      if (!parent) return
-      const nextContent = writeRunBlock(parent.content, blockId, patch)
-      if (!nextContent) return
-      const updated = await api.pages.update({ id: parentId, content: nextContent })
-      storePage(updated)
-      const block = findRunBlock(updated.content, blockId)
-      if (block) {
-        const language = block.attrs?.language === 'typescript' ? 'typescript' : 'javascript'
-        storePage(buildBlockPage(updated, blockId, language, blockText(block)))
-      }
-    },
-    [storePage]
-  )
-
-  const placeTab = useCallback(
-    (current: TabRef[], id: string, nextSpaceId: string, newTab: boolean): TabRef[] => {
-      if (isDeskPageId(id)) return pinDesk(current, nextSpaceId)
-      if (current.some((tab) => tab.pageId === id)) return pinDesk(current, nextSpaceId)
-      const activeId = pageRef.current?.id
-      const canReplace = Boolean(
-        activeId && !isDeskPageId(activeId) && !newTab && !pinnedTabIds.includes(activeId)
-      )
-      let next: TabRef[]
-      if (canReplace && activeId) {
-        next = current.map((tab) =>
-          tab.pageId === activeId ? { pageId: id, spaceId: nextSpaceId } : tab
-        )
-        if (!next.some((tab) => tab.pageId === id)) {
-          next = [...next, { pageId: id, spaceId: nextSpaceId }]
+    ): Promise<boolean> => {
+      if (isLockedPageId(parentId)) return false
+      return queueWrite(parentId, async () => {
+        try {
+          const parent = pagesByIdRef.current[parentId] ?? (await api.pages.get({ id: parentId }))
+          if (parent.locked) {
+            showError(lockedMessage(parent.title, 'change'))
+            return false
+          }
+          const nextContent = writeRunBlock(parent.content, blockId, patch)
+          if (!nextContent) {
+            showError('This block is no longer in its page.')
+            return false
+          }
+          const updated = await api.pages.update({ id: parentId, content: nextContent })
+          storePage(updated)
+          touchTree(updated)
+          const block = findRunBlock(updated.content, blockId)
+          if (block) {
+            storePage(buildBlockPage(updated, blockId, blockLanguage(block), blockText(block)))
+          }
+          return true
+        } catch (cause) {
+          showError(errorText(cause, 'Could not save the block'))
+          return false
         }
-        if (activeId !== id) dropPages([activeId])
-      } else {
-        next = [...current, { pageId: id, spaceId: nextSpaceId }]
-      }
-      return pinDesk(next, nextSpaceId)
+      })
     },
-    [dropPages, pinnedTabIds]
+    [queueWrite, storePage, touchTree]
   )
 
-  const selectPage = useCallback(
-    async (id: string, nextSpaceId: string, options?: SelectPageOptions) => {
-      const active = document.activeElement
-      setPreserveEditorFocus(
-        Boolean(
-          active?.closest('.cm-editor') ||
-          active?.closest('.tiptap') ||
-          (active instanceof HTMLInputElement && active.getAttribute('aria-label') === 'Page title')
+  /** Closes what shows pages that are gone: their tabs, block tabs, and the beside pane. */
+  const forgetPages = useCallback(
+    (ids: string[]) => {
+      const gone = new Set(ids)
+      const hit = (pageId: string): boolean => gone.has(parseBlockPageId(pageId)?.pageId ?? pageId)
+      const closing = tabsRef.current
+        .filter((tab) => !isDeskPageId(tab.pageId) && hit(tab.pageId))
+        .map((tab) => tab.pageId)
+      const viewing = pageRef.current?.id
+      if (closing.length > 0) {
+        commitTabs(
+          pinDesk(
+            tabsRef.current.filter((tab) => !closing.includes(tab.pageId)),
+            hostSpace()
+          )
         )
-      )
-      if (isGuidePageId(id)) {
-        const hostSpace =
-          nextSpaceId && !isGuidePageId(nextSpaceId) && !isDeskPageId(nextSpaceId)
-            ? nextSpaceId
-            : (spaceId ?? spaces[0]?.id)
-        if (hostSpace) {
-          const guide = buildGuidePage(hostSpace)
-          storePage(guide)
-          rememberGuideData(hostSpace)
-          setPage(guide)
-          window.localStorage.setItem(PAGE_KEY, GUIDE_PAGE_ID)
-          setTabs((current) => {
-            const nextTabs = placeTab(current, GUIDE_PAGE_ID, hostSpace, Boolean(options?.newTab))
-            window.localStorage.setItem(TABS_KEY, JSON.stringify(nextTabs))
-            return nextTabs
-          })
-        }
-        return
       }
-      if (isDeskPageId(id)) {
-        openDesk()
-        return
-      }
-      if (isBlockPageId(id)) {
-        const ref = parseBlockPageId(id)
-        if (!ref) return
-        const parent =
-          pagesByIdRef.current[ref.pageId] ??
-          (await api.pages.get({ id: ref.pageId }).catch(() => null))
-        if (!parent) return
-        storePage(parent)
-        const fromDoc = findRunBlock(parent.content, ref.blockId)
-        const existing = pagesByIdRef.current[id]
-        const next = fromDoc
-          ? buildBlockPage(
-              parent,
-              ref.blockId,
-              fromDoc.attrs?.language === 'typescript' ? 'typescript' : 'javascript',
-              blockText(fromDoc)
-            )
-          : existing
-            ? existing
-            : buildBlockPage(parent, ref.blockId, 'javascript', '')
-        storePage(next)
-        setPage(next)
-        window.localStorage.setItem(PAGE_KEY, id)
-        setTabs((current) => {
-          const pinned = placeTab(current, id, parent.spaceId, Boolean(options?.newTab))
-          window.localStorage.setItem(TABS_KEY, JSON.stringify(pinned))
-          return pinned
-        })
-        return
-      }
-      const cached = pagesByIdRef.current[id]
-      if (cached) {
-        setPage(cached)
-        setActiveFolderId(cached.folderId)
-      }
-      setSpaceId(nextSpaceId)
-      setPaneFocus('main')
-      if (beside?.pageId === id) {
-        setBeside(null)
-        window.localStorage.removeItem(BESIDE_KEY)
-      }
-      window.localStorage.setItem(PAGE_KEY, id)
-      window.localStorage.setItem(SPACE_KEY, nextSpaceId)
-      setTabs((current) => {
-        const pinned = placeTab(current, id, nextSpaceId, Boolean(options?.newTab))
-        window.localStorage.setItem(TABS_KEY, JSON.stringify(pinned))
-        return pinned
-      })
-      setOpenSpaceIds((current) => {
-        const nextOpen = current.includes(nextSpaceId) ? current : [...current, nextSpaceId]
-        window.localStorage.setItem(OPEN_SPACES_KEY, JSON.stringify(nextOpen))
-        return nextOpen
-      })
-      if (cached) return
-      const next = await api.pages.get({ id })
-      storePage(next)
-      setPage(next)
-      setActiveFolderId(next.folderId)
+      const besideId = besideRef.current?.pageId
+      if (besideId && (hit(besideId) || (viewing && hit(viewing)))) commitBeside(null)
+      if (viewing && hit(viewing)) openDesk()
+      dropPages([...ids, ...closing])
     },
-    [beside?.pageId, openDesk, placeTab, rememberGuideData, spaceId, spaces, storePage]
+    [commitBeside, commitTabs, dropPages, hostSpace, openDesk]
   )
-
-  useEffect(() => {
-    selectPageRef.current = selectPage
-  }, [selectPage])
 
   const closeTab = useCallback(
     (pageId: string) => {
       if (isDeskPageId(pageId)) return
-      setTabs((current) => {
-        const host = spaceId ?? current.find((tab) => !isDeskPageId(tab.pageId))?.spaceId ?? ''
-        const nextTabs = pinDesk(
-          current.filter((tab) => tab.pageId !== pageId),
-          host
-        )
-        window.localStorage.setItem(TABS_KEY, JSON.stringify(nextTabs))
-        dropPages([pageId])
-        if (beside && (beside.pageId === pageId || page?.id === pageId)) {
-          setBeside(null)
-          window.localStorage.removeItem(BESIDE_KEY)
-          setPaneFocus('main')
-        }
-        if (page?.id === pageId) {
-          const fallback = nextTabs.find(
-            (tab) => !isDeskPageId(tab.pageId) && tab.pageId !== pageId
-          )
-          if (fallback) void selectPage(fallback.pageId, fallback.spaceId)
-          else openDesk()
-        }
-        return nextTabs
+      const current = tabsRef.current
+      const host = spaceIdRef.current ?? current.find((tab) => !isDeskPageId(tab.pageId))?.spaceId
+      const nextTabs = pinDesk(
+        current.filter((tab) => tab.pageId !== pageId),
+        host ?? ''
+      )
+      commitTabs(nextTabs)
+      dropPages([pageId])
+      const viewing = pageRef.current?.id
+      if (besideRef.current && (besideRef.current.pageId === pageId || viewing === pageId)) {
+        commitBeside(null)
+      }
+      if (viewing !== pageId) return
+      const fallback = nextTabs.find((tab) => !isDeskPageId(tab.pageId))
+      if (!fallback) {
+        openDesk()
+        return
+      }
+      void openPage(fallback.pageId, fallback.spaceId).catch((cause: unknown) => {
+        showError(errorText(cause, 'Could not open the page'))
+        openDesk()
       })
     },
-    [beside, dropPages, openDesk, page?.id, selectPage, spaceId]
+    [commitBeside, commitTabs, dropPages, openDesk, openPage]
   )
 
-  const selectSpace = useCallback((id: string) => {
-    setSpaceId(id)
-    window.localStorage.setItem(SPACE_KEY, id)
-    setOpenSpaceIds((current) => {
-      const nextOpen = current.includes(id) ? current : [...current, id]
-      window.localStorage.setItem(OPEN_SPACES_KEY, JSON.stringify(nextOpen))
-      return nextOpen
-    })
-  }, [])
+  const selectSpace = useCallback(
+    (id: string) => {
+      enterSpace(id)
+      openSpace(id)
+    },
+    [enterSpace, openSpace]
+  )
 
-  const toggleSpace = useCallback((id: string) => {
-    setOpenSpaceIds((current) => {
-      const nextOpen = current.includes(id)
-        ? current.filter((item) => item !== id)
-        : [...current, id]
-      window.localStorage.setItem(OPEN_SPACES_KEY, JSON.stringify(nextOpen))
-      return nextOpen
-    })
-    setSpaceId(id)
-    window.localStorage.setItem(SPACE_KEY, id)
-  }, [])
+  const toggleSpace = useCallback(
+    (id: string) => {
+      const open = openSpacesRef.current
+      commitOpenSpaces(open.includes(id) ? open.filter((item) => item !== id) : [...open, id])
+      enterSpace(id)
+    },
+    [commitOpenSpaces, enterSpace]
+  )
 
   useEffect(() => {
     if (booted.current) return
@@ -498,105 +679,76 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       try {
         const { list, trees: nextTrees } = await refreshSpaces()
         const config = await api.app.getConfig()
-        const storedOpen = window.localStorage.getItem(OPEN_SPACES_KEY)
-        const storedTabs = window.localStorage.getItem(TABS_KEY)
-        const storedPage = window.localStorage.getItem(PAGE_KEY)
+        const known = (id: string): boolean => list.some((space) => space.id === id)
         const storedSpace = window.localStorage.getItem(SPACE_KEY)
+        const host = (storedSpace && known(storedSpace) ? storedSpace : list[0]?.id) ?? ''
 
-        let parsedTabs: TabRef[] = []
-        try {
-          parsedTabs = storedTabs ? (JSON.parse(storedTabs) as TabRef[]) : []
-        } catch {
-          parsedTabs = []
+        // Tabs of trashed or missing pages would open a blank or editable trashed page.
+        const usable = (tab: TabRef): boolean => {
+          if (isDeskPageId(tab.pageId)) return false
+          if (isGuidePageId(tab.pageId)) return true
+          const pageId = parseBlockPageId(tab.pageId)?.pageId ?? tab.pageId
+          if (isGuideDataPageId(pageId)) return known(tab.spaceId)
+          const state = pageState(nextTrees, pageId)
+          return state === 'live' || state === 'archived'
         }
-        const hostSpace =
-          (storedSpace && list.some((space) => space.id === storedSpace)
-            ? storedSpace
-            : list[0]?.id) ?? ''
         const validTabs = pinDesk(
-          parsedTabs.filter(
-            (tab) =>
-              isGuidePageId(tab.pageId) ||
-              isBlockPageId(tab.pageId) ||
-              (!isDeskPageId(tab.pageId) && list.some((space) => space.id === tab.spaceId))
-          ),
-          hostSpace
+          readTabRefs(window.localStorage.getItem(TABS_KEY)).filter(usable),
+          host
         )
-        setTabs(validTabs)
-        window.localStorage.setItem(TABS_KEY, JSON.stringify(validTabs))
-        storePage(buildDeskPage(hostSpace))
+        commitTabs(validTabs)
+        storePage(buildDeskPage(host))
 
-        let parsedOpen: string[] = []
-        try {
-          parsedOpen = storedOpen ? (JSON.parse(storedOpen) as string[]) : []
-        } catch {
-          parsedOpen = []
-        }
-        const validOpen =
-          parsedOpen.filter((id) => list.some((space) => space.id === id)).length > 0
-            ? parsedOpen.filter((id) => list.some((space) => space.id === id))
-            : list[0]
-              ? [list[0].id]
-              : []
-        setOpenSpaceIds(validOpen)
-
-        const preferredSpace =
-          storedSpace && list.some((space) => space.id === storedSpace)
-            ? storedSpace
-            : (list[0]?.id ?? null)
-        if (preferredSpace) setSpaceId(preferredSpace)
+        const storedOpen = readIdList(window.localStorage.getItem(OPEN_SPACES_KEY)).filter(known)
+        commitOpenSpaces(storedOpen.length > 0 ? storedOpen : list[0] ? [list[0].id] : [])
+        if (host) enterSpace(host)
 
         const welcome = collectPages(nextTrees).find((item) => item.page.title === 'Welcome')
-        const preferredPage =
-          storedPage &&
-          !isDeskPageId(storedPage) &&
-          validTabs.some((tab) => tab.pageId === storedPage)
-            ? validTabs.find((tab) => tab.pageId === storedPage)
-            : validTabs[0]
-        if (config.seededThisLaunch && welcome) {
-          await selectPageRef.current(welcome.page.id, welcome.spaceId)
-        } else if (preferredPage) {
-          await selectPageRef.current(preferredPage.pageId, preferredPage.spaceId)
+        const storedPage = window.localStorage.getItem(PAGE_KEY)
+        const preferred =
+          config.seededThisLaunch && welcome
+            ? { pageId: welcome.page.id, spaceId: welcome.spaceId }
+            : storedPage && !isDeskPageId(storedPage)
+              ? validTabs.find((tab) => tab.pageId === storedPage)
+              : undefined
+        if (preferred) {
+          try {
+            await openPage(preferred.pageId, preferred.spaceId)
+          } catch {
+            commitTabs(tabsRef.current.filter((tab) => tab.pageId !== preferred.pageId))
+            openDesk()
+          }
         } else {
-          await selectPageRef.current(DESK_PAGE_ID, hostSpace)
+          openDesk()
         }
 
-        let parsedBeside: TabRef | null = null
-        try {
-          const storedBeside = window.localStorage.getItem(BESIDE_KEY)
-          parsedBeside = storedBeside ? (JSON.parse(storedBeside) as TabRef) : null
-        } catch {
-          parsedBeside = null
-        }
+        const storedBeside = readTabRef(window.localStorage.getItem(BESIDE_KEY))
         const mainId = pageRef.current?.id
         const besideOk =
-          parsedBeside &&
-          parsedBeside.pageId &&
-          parsedBeside.pageId !== mainId &&
-          !isDeskPageId(parsedBeside.pageId) &&
-          !isGuidePageId(parsedBeside.pageId) &&
-          !isBlockPageId(parsedBeside.pageId) &&
-          list.some((space) => space.id === parsedBeside.spaceId)
-        if (besideOk && parsedBeside) {
-          const nextBeside = parsedBeside
-          const loaded = await api.pages.get({ id: nextBeside.pageId }).catch(() => null)
-          if (loaded && !loaded.archived) {
-            storePage(loaded)
-            setBeside(nextBeside)
-            setTabs((current) => {
-              if (!current.some((tab) => tab.pageId === nextBeside.pageId)) return current
-              const host = pageRef.current?.spaceId ?? nextBeside.spaceId
-              const pinned = pinDesk(
-                current.filter((tab) => tab.pageId !== nextBeside.pageId),
-                host
+          storedBeside &&
+          mainId &&
+          !isDeskPageId(mainId) &&
+          storedBeside.pageId !== mainId &&
+          !isDeskPageId(storedBeside.pageId) &&
+          !isGuidePageId(storedBeside.pageId) &&
+          !isBlockPageId(storedBeside.pageId) &&
+          known(storedBeside.spaceId) &&
+          pageState(nextTrees, storedBeside.pageId) === 'live'
+        const loaded = besideOk
+          ? await api.pages.get({ id: storedBeside.pageId }).catch(() => null)
+          : null
+        if (storedBeside && loaded && !loaded.archived && !loaded.deletedAt) {
+          storePage(loaded)
+          commitBeside(storedBeside)
+          if (tabsRef.current.some((tab) => tab.pageId === storedBeside.pageId)) {
+            commitTabs(
+              pinDesk(
+                tabsRef.current.filter((tab) => tab.pageId !== storedBeside.pageId),
+                pageRef.current?.spaceId ?? storedBeside.spaceId
               )
-              window.localStorage.setItem(TABS_KEY, JSON.stringify(pinned))
-              return pinned
-            })
-          } else {
-            window.localStorage.removeItem(BESIDE_KEY)
+            )
           }
-        } else if (parsedBeside) {
+        } else {
           window.localStorage.removeItem(BESIDE_KEY)
         }
       } catch (cause) {
@@ -605,37 +757,60 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         setReady(true)
       }
     })()
-  }, [refreshSpaces, storePage])
+  }, [
+    commitBeside,
+    commitOpenSpaces,
+    commitTabs,
+    enterSpace,
+    openDesk,
+    openPage,
+    refreshSpaces,
+    storePage
+  ])
 
-  const selectFolder = useCallback((nextSpaceId: string, folderId: string | null) => {
-    setSpaceId(nextSpaceId)
-    setActiveFolderId(folderId)
-    window.localStorage.setItem(SPACE_KEY, nextSpaceId)
+  const selectFolder = useCallback(
+    (nextSpaceId: string, folderId: string | null) => enterSpace(nextSpaceId, folderId),
+    [enterSpace]
+  )
+
+  /** The selected folder when it is in `space`, else null for the space root. */
+  const folderHere = useCallback((space: string): string | null => {
+    const folder = activeFolderRef.current
+    return spaceIdRef.current === space && folder && folderInTree(treesRef.current[space], folder)
+      ? folder
+      : null
   }, [])
 
   const createSpace = useCallback(
     async (name: string) => {
-      const space = await api.spaces.create({ name })
-      await refreshSpaces()
-      setOpenSpaceIds((current) => [...current, space.id])
-      setSpaceId(space.id)
+      if (tooLong(name, NAME_MAX, 'Space names')) return
+      try {
+        const space = await api.spaces.create({ name })
+        await refreshSpaces()
+        openSpace(space.id)
+        enterSpace(space.id)
+      } catch (cause) {
+        showError(errorText(cause, 'Could not create the space'))
+      }
     },
-    [refreshSpaces]
+    [enterSpace, openSpace, refreshSpaces]
   )
 
   const createFolder = useCallback(
     async (nextSpaceId: string, name: string, parentId?: string | null) => {
-      const folder = await api.folders.create({
-        spaceId: nextSpaceId,
-        parentId:
-          parentId !== undefined ? parentId : spaceId === nextSpaceId ? activeFolderId : null,
-        name
-      })
-      setActiveFolderId(folder.id)
-      setSpaceId(nextSpaceId)
-      await refreshTree(nextSpaceId)
+      try {
+        const folder = await api.folders.create({
+          spaceId: nextSpaceId,
+          parentId: parentId !== undefined ? parentId : folderHere(nextSpaceId),
+          name
+        })
+        enterSpace(nextSpaceId, folder.id)
+        await refreshTree(nextSpaceId)
+      } catch (cause) {
+        showError(errorText(cause, 'Could not create the folder'))
+      }
     },
-    [activeFolderId, refreshTree, spaceId]
+    [enterSpace, folderHere, refreshTree]
   )
 
   const createPage = useCallback(
@@ -645,69 +820,82 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       title: string,
       content?: string,
       options?: SelectPageOptions
-    ) => {
-      const created = await api.pages.create({
-        spaceId: nextSpaceId,
-        folderId:
-          options?.folderId !== undefined
-            ? options.folderId
-            : spaceId === nextSpaceId
-              ? activeFolderId
-              : null,
-        type,
-        title,
-        content
-      })
+    ): Promise<Page | null> => {
+      let created: Page
+      try {
+        created = await api.pages.create({
+          spaceId: nextSpaceId,
+          folderId: options?.folderId !== undefined ? options.folderId : folderHere(nextSpaceId),
+          type,
+          title: title.trim().slice(0, PAGE_TITLE_MAX),
+          content
+        })
+      } catch (cause) {
+        showError(errorText(cause, 'Could not create the page'))
+        return null
+      }
       await refreshTree(nextSpaceId)
       await selectPage(created.id, nextSpaceId, options)
       return created
     },
-    [activeFolderId, refreshTree, selectPage, spaceId]
+    [folderHere, refreshTree, selectPage]
   )
 
   const importCsv = useCallback(
     async (nextSpaceId: string, options?: SelectPageOptions) => {
-      const picked = await api.app.pickCsv()
-      if (!picked) return
-      if (picked.type === 'json') {
-        const content = await jsonFileContent(picked.content, preview)
+      try {
+        const picked = await api.app.pickCsv()
+        if (!picked) return
+        const content =
+          picked.type === 'json' ? await jsonFileContent(picked.content, preview) : picked.content
         if (content == null) return
-        await createPage(nextSpaceId, 'json', picked.name, content, options)
-      } else {
-        await createPage(nextSpaceId, 'csv', picked.name, picked.content, options)
+        const created = await createPage(nextSpaceId, picked.type, picked.name, content, options)
+        if (created) clearError()
+      } catch (cause) {
+        showError(errorText(cause, 'Could not open the file'))
       }
-      clearError()
     },
     [createPage, preview]
   )
 
   const duplicateSpace = useCallback(
     async (id: string) => {
-      const copy = await api.spaces.duplicate({ id })
-      await refreshSpaces()
-      setOpenSpaceIds((current) => [...current, copy.id])
-      setSpaceId(copy.id)
+      try {
+        const copy = await api.spaces.duplicate({ id })
+        await refreshSpaces()
+        openSpace(copy.id)
+        enterSpace(copy.id)
+      } catch (cause) {
+        showError(errorText(cause, 'Could not duplicate the space'))
+      }
     },
-    [refreshSpaces]
+    [enterSpace, openSpace, refreshSpaces]
   )
 
   const duplicateFolder = useCallback(
     async (id: string) => {
-      const copy = await api.folders.duplicate({ id })
-      const parentSpace =
-        Object.values(trees).find((tree) => JSON.stringify(tree).includes(`"id":"${copy.id}"`))
-          ?.space.id ?? spaceId
-      if (parentSpace) {
-        await refreshTree(parentSpace)
-        setActiveFolderId(copy.id)
+      const space = spaceOfFolder(treesRef.current, id)
+      try {
+        const copy = await api.folders.duplicate({ id })
+        if (!space) return
+        await refreshTree(space)
+        enterSpace(space, copy.id)
+      } catch (cause) {
+        showError(errorText(cause, 'Could not duplicate the folder'))
       }
     },
-    [refreshTree, spaceId, trees]
+    [enterSpace, refreshTree]
   )
 
   const duplicatePage = useCallback(
     async (id: string) => {
-      const copy = await api.pages.duplicate({ id })
+      let copy: Page
+      try {
+        copy = await api.pages.duplicate({ id })
+      } catch (cause) {
+        showError(errorText(cause, 'Could not duplicate the page'))
+        return
+      }
       await refreshTree(copy.spaceId)
       await selectPage(copy.id, copy.spaceId)
     },
@@ -716,74 +904,123 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
 
   const renameSpace = useCallback(
     async (id: string, name: string) => {
-      await api.spaces.update({ id, name })
-      await refreshSpaces()
+      if (tooLong(name, NAME_MAX, 'Space names')) return
+      try {
+        await api.spaces.update({ id, name })
+        await refreshSpaces()
+      } catch (cause) {
+        showError(errorText(cause, 'Could not rename the space'))
+      }
     },
     [refreshSpaces]
   )
 
   const renameFolder = useCallback(
     async (id: string, name: string) => {
-      const folderSpace =
-        Object.values(trees).find((tree) => JSON.stringify(tree).includes(`"id":"${id}"`))?.space
-          .id ?? spaceId
-      await api.folders.update({ id, name })
-      if (folderSpace) await refreshTree(folderSpace)
+      if (tooLong(name, NAME_MAX, 'Folder names')) return
+      const space = spaceOfFolder(treesRef.current, id) ?? spaceIdRef.current
+      try {
+        await api.folders.update({ id, name })
+      } catch (cause) {
+        showError(errorText(cause, 'Could not rename the folder'))
+        return
+      }
+      if (space) await refreshTree(space)
     },
-    [refreshTree, spaceId, trees]
+    [refreshTree]
   )
 
   const renamePage = useCallback(
-    async (id: string, title: string) => {
-      if (isLockedPageId(id)) return
-      const updated = await api.pages.update({ id, title })
-      storePage(updated)
-      setPage((current) => (current?.id === id ? updated : current))
+    async (id: string, title: string): Promise<boolean> => {
+      if (isLockedPageId(id)) return false
+      const next = title.trim()
+      if (!next || tooLong(next, PAGE_TITLE_MAX, 'Titles')) return false
+      let updated: Page
+      try {
+        updated = await api.pages.update({ id, title: next })
+      } catch (cause) {
+        showError(errorText(cause, 'Could not rename the page'))
+        return false
+      }
+      storeMeta(updated)
       await refreshTree(updated.spaceId)
+      return true
     },
-    [refreshTree, storePage]
+    [refreshTree, storeMeta]
   )
 
   const savePageContent = useCallback(
-    async (id: string, content: string) => {
-      if (isLockedPageId(id)) return
-      const updated = await api.pages.update({ id, content })
-      patchPage(id, { content: updated.content })
+    async (id: string, content: string): Promise<boolean> => {
+      if (isLockedPageId(id)) return false
+      return queueWrite(id, async () => {
+        try {
+          const updated = await api.pages.update({ id, content })
+          patchPage(id, { content: updated.content, updatedAt: updated.updatedAt })
+          touchTree(updated)
+          return true
+        } catch (cause) {
+          showError(errorText(cause, 'Could not save the page'))
+          return false
+        }
+      })
     },
-    [patchPage]
+    [patchPage, queueWrite, touchTree]
   )
 
   const savePageDescription = useCallback(
-    async (id: string, description: string) => {
-      if (isLockedPageId(id)) return
-      const updated = await api.pages.update({ id, description })
-      patchPage(id, { description: updated.description })
+    async (id: string, description: string): Promise<boolean> => {
+      if (isLockedPageId(id)) return false
+      return queueWrite(id, async () => {
+        try {
+          const updated = await api.pages.update({ id, description })
+          patchPage(id, { description: updated.description, updatedAt: updated.updatedAt })
+          touchTree(updated)
+          return true
+        } catch (cause) {
+          showError(errorText(cause, 'Could not save the description'))
+          return false
+        }
+      })
     },
-    [patchPage]
+    [patchPage, queueWrite, touchTree]
   )
 
   const updateSpaceAppearance = useCallback(
     async (id: string, appearance: { icon: IconName; iconColor: IconColorId }) => {
-      await api.spaces.update({ id, ...appearance })
-      await refreshSpaces()
+      try {
+        await api.spaces.update({ id, ...appearance })
+        await refreshSpaces()
+      } catch (cause) {
+        showError(errorText(cause, 'Could not change the icon'))
+      }
     },
     [refreshSpaces]
   )
 
   const setSpaceSecretsExposed = useCallback(
     async (id: string, exposed: boolean) => {
-      await api.spaces.update({ id, secretsExposed: exposed })
-      await refreshSpaces()
+      try {
+        await api.spaces.update({ id, secretsExposed: exposed })
+        await refreshSpaces()
+      } catch (cause) {
+        showError(errorText(cause, 'Could not change the space'))
+      }
     },
     [refreshSpaces]
   )
 
   const updateFolderAppearance = useCallback(
     async (id: string, appearance: { icon: IconName; iconColor: IconColorId }) => {
-      await api.folders.update({ id, ...appearance })
-      if (spaceId) await refreshTree(spaceId)
+      const space = spaceOfFolder(treesRef.current, id) ?? spaceIdRef.current
+      try {
+        await api.folders.update({ id, ...appearance })
+      } catch (cause) {
+        showError(errorText(cause, 'Could not change the icon'))
+        return
+      }
+      if (space) await refreshTree(space)
     },
-    [refreshTree, spaceId]
+    [refreshTree]
   )
 
   const updatePageAppearance = useCallback(
@@ -796,11 +1033,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not change the icon'))
         return
       }
-      storePage(updated)
-      setPage((current) => (current?.id === id ? updated : current))
+      storeMeta(updated)
       await refreshTree(updated.spaceId)
     },
-    [refreshTree, storePage]
+    [refreshTree, storeMeta]
   )
 
   const deleteSpace = useCallback(
@@ -811,59 +1047,62 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not delete the space'))
         return
       }
-      setTabs((current) => {
-        const removed = current
-          .filter((tab) => tab.spaceId === id && !isDeskPageId(tab.pageId))
-          .map((tab) => tab.pageId)
-        dropPages(removed)
-        return current.filter((tab) => tab.spaceId !== id || isDeskPageId(tab.pageId))
-      })
-      const { list } = await refreshSpaces()
+      let list = spacesRef.current.filter((space) => space.id !== id)
+      try {
+        list = (await refreshSpaces()).list
+      } catch (cause) {
+        showError(errorText(cause, 'Could not refresh the sidebar'))
+      }
       const nextHost = list[0]?.id ?? ''
-      if (list[0] && spaceId === id) setSpaceId(list[0].id)
-      if (!list[0]) setSpaceId(null)
-      setTabs((current) => {
-        const pinned = pinDesk(
-          current.filter(
-            (tab) => isDeskPageId(tab.pageId) || list.some((space) => space.id === tab.spaceId)
-          ),
+      if (spaceIdRef.current === id || !spaceIdRef.current) enterSpace(list[0]?.id ?? null)
+      commitOpenSpaces(openSpacesRef.current.filter((item) => item !== id))
+      const gone = (tab: TabRef): boolean =>
+        !isDeskPageId(tab.pageId) &&
+        (tab.spaceId === id || !list.some((space) => space.id === tab.spaceId))
+      const removed = tabsRef.current.filter(gone).map((tab) => tab.pageId)
+      commitTabs(
+        pinDesk(
+          tabsRef.current.filter((tab) => !gone(tab)),
           nextHost
         )
-        window.localStorage.setItem(TABS_KEY, JSON.stringify(pinned))
-        return pinned
-      })
+      )
+      if (besideRef.current?.spaceId === id) commitBeside(null)
       storePage(buildDeskPage(nextHost))
-      if (page?.id && isDeskPageId(page.id)) {
-        setPage(buildDeskPage(nextHost))
-      } else if (page?.spaceId === id) {
-        openDesk()
+      const viewing = pageRef.current
+      if (viewing && !isDeskPageId(viewing.id)) {
+        if (viewing.spaceId === id || removed.includes(viewing.id)) openDesk()
       }
-      setBeside((current) => {
-        if (current?.spaceId === id) {
-          window.localStorage.removeItem(BESIDE_KEY)
-          setPaneFocus('main')
-          return null
-        }
-        return current
-      })
+      dropPages(removed)
     },
-    [dropPages, openDesk, page, refreshSpaces, spaceId, storePage]
+    [
+      commitBeside,
+      commitOpenSpaces,
+      commitTabs,
+      dropPages,
+      enterSpace,
+      openDesk,
+      refreshSpaces,
+      storePage
+    ]
   )
 
   const deleteFolder = useCallback(
     async (id: string) => {
-      const trashed = pagesInFolder(trees, id)
+      const before = treesRef.current
+      const space = spaceOfFolder(before, id)
+      const trashed = pagesInFolder(before, id)
+      const selected = activeFolderRef.current
       try {
         await api.folders.delete({ id })
       } catch (cause) {
         showError(errorText(cause, 'Could not delete the folder'))
         return
       }
-      dropPages(trashed)
-      if (activeFolderId === id) setActiveFolderId(null)
-      if (spaceId) await refreshTree(spaceId)
+      if (selected && folderWithin(before, id, selected)) setFolder(null)
+      forgetPages(trashed)
+      if (space) await refreshTree(space)
     },
-    [activeFolderId, dropPages, refreshTree, spaceId, trees]
+    [forgetPages, refreshTree, setFolder]
   )
 
   const archivePage = useCallback(
@@ -876,33 +1115,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not archive the page'))
         return
       }
-      dropPages([id])
-      setTabs((current) => {
-        const host = spaceId ?? spaces[0]?.id ?? ''
-        const nextTabs = pinDesk(
-          current.filter((tab) => {
-            if (tab.pageId === id) return false
-            const ref = parseBlockPageId(tab.pageId)
-            return !ref || ref.pageId !== id
-          }),
-          host
-        )
-        window.localStorage.setItem(TABS_KEY, JSON.stringify(nextTabs))
-        return nextTabs
-      })
-      const viewing = pageRef.current?.id
-      const viewingBlock = viewing ? parseBlockPageId(viewing) : null
-      if (viewing === id || viewingBlock?.pageId === id) openDesk()
-      setBeside((current) => {
-        if (current?.pageId === id) {
-          window.localStorage.removeItem(BESIDE_KEY)
-          return null
-        }
-        return current
-      })
+      forgetPages([id])
       await refreshTree(updated.spaceId)
     },
-    [dropPages, openDesk, refreshTree, spaceId, spaces]
+    [forgetPages, refreshTree]
   )
 
   const unarchivePage = useCallback(
@@ -914,10 +1130,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not unarchive the page'))
         return
       }
-      storePage(updated)
+      storeMeta(updated)
       await refreshTree(updated.spaceId)
     },
-    [refreshTree, storePage]
+    [refreshTree, storeMeta]
   )
 
   const restorePage = useCallback(
@@ -929,45 +1145,36 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not restore the page'))
         return
       }
-      storePage(updated)
+      storeMeta(updated)
       await refreshTree(updated.spaceId)
     },
-    [refreshTree, storePage]
+    [refreshTree, storeMeta]
   )
 
   const purgePage = useCallback(
     async (id: string) => {
+      const space = spaceOfPage(treesRef.current, id) ?? spaceIdRef.current
       try {
         await api.pages.purge({ id })
       } catch (cause) {
         showError(errorText(cause, 'Could not delete the page'))
         return
       }
-      dropPages([id])
-      setTabs((current) => {
-        const host = spaceId ?? spaces[0]?.id ?? ''
-        const nextTabs = pinDesk(
-          current.filter((tab) => tab.pageId !== id),
-          host
-        )
-        window.localStorage.setItem(TABS_KEY, JSON.stringify(nextTabs))
-        return nextTabs
-      })
-      if (pageRef.current?.id === id) openDesk()
-      if (spaceId) await refreshTree(spaceId)
+      forgetPages([id])
+      if (space) await refreshTree(space)
     },
-    [dropPages, openDesk, refreshTree, spaceId, spaces]
+    [forgetPages, refreshTree]
   )
 
   const togglePinTab = useCallback((pageId: string) => {
     if (isDeskPageId(pageId)) return
-    setPinnedTabIds((current) => {
-      const next = current.includes(pageId)
-        ? current.filter((id) => id !== pageId)
-        : [...current, pageId]
-      window.localStorage.setItem('paper.pinnedTabs', JSON.stringify(next))
-      return next
-    })
+    const current = pinnedRef.current
+    const next = current.includes(pageId)
+      ? current.filter((id) => id !== pageId)
+      : [...current, pageId]
+    pinnedRef.current = next
+    setPinnedTabIds(next)
+    window.localStorage.setItem(PINNED_KEY, JSON.stringify(next))
   }, [])
 
   const exportBackup = useCallback(async () => {
@@ -990,10 +1197,16 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
     }
   }, [refreshSpaces])
 
-  const flushSave = useCallback(async (id: string) => {
-    const current = pagesByIdRef.current[id]
-    if (!current || isLockedPageId(id)) return
-    await api.pages.snapshot({ id })
+  const flushSave = useCallback(async (id: string): Promise<boolean> => {
+    if (isLockedPageId(id)) return false
+    try {
+      await writes.current.get(id)
+      await api.pages.snapshot({ id })
+      return true
+    } catch (cause) {
+      showError(errorText(cause, 'Could not save a snapshot'))
+      return false
+    }
   }, [])
 
   const updatePageFlags = useCallback(
@@ -1006,78 +1219,61 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not update the page'))
         return
       }
-      storePage(updated)
+      storeMeta(updated)
       // The tree's lock flag drives its menus and drag; refresh it so they follow at once.
       await refreshTree(updated.spaceId)
     },
-    [refreshTree, storePage]
+    [refreshTree, storeMeta]
   )
 
   const restorePageVersion = useCallback(
-    async (id: string, versionId: string) => {
-      const updated = await api.pages.restoreVersion({ id, versionId })
+    async (id: string, versionId: string): Promise<Page | null> => {
+      let updated: Page
+      try {
+        updated = await queueWrite(id, () => api.pages.restoreVersion({ id, versionId }))
+      } catch (cause) {
+        showError(errorText(cause, 'Could not restore the version'))
+        return null
+      }
       storePage(updated)
+      await refreshTree(updated.spaceId)
+      return updated
     },
-    [storePage]
+    [queueWrite, refreshTree, storePage]
   )
 
   const changePageType = useCallback(
     async (id: string, type: PageType) => {
       if (isLockedPageId(id)) return
-      const updated = await api.pages.update({ id, type })
-      storePage(updated)
-      setPage((current) => (current?.id === id ? updated : current))
+      let updated: Page
+      try {
+        updated = await api.pages.update({ id, type })
+      } catch (cause) {
+        showError(errorText(cause, 'Could not change the page type'))
+        return
+      }
+      storeMeta(updated)
       await refreshTree(updated.spaceId)
     },
-    [refreshTree, storePage]
+    [refreshTree, storeMeta]
   )
 
   const deletePage = useCallback(
     async (id: string) => {
-      const spaceForPage = page?.id === id ? page.spaceId : spaceId
+      const space =
+        spaceOfPage(treesRef.current, id) ?? pagesByIdRef.current[id]?.spaceId ?? spaceIdRef.current
       try {
         await api.pages.delete({ id })
       } catch (cause) {
         showError(errorText(cause, 'Could not move the page to the trash'))
         return
       }
-      dropPages([id])
-      setTabs((current) => {
-        const host = spaceId ?? spaces[0]?.id ?? ''
-        const nextTabs = pinDesk(
-          current.filter((tab) => {
-            if (tab.pageId === id) return false
-            const ref = parseBlockPageId(tab.pageId)
-            return !ref || ref.pageId !== id
-          }),
-          host
-        )
-        window.localStorage.setItem(TABS_KEY, JSON.stringify(nextTabs))
-        return nextTabs
-      })
-      const viewing = page?.id
-      const viewingBlock = viewing ? parseBlockPageId(viewing) : null
-      if (viewing === id || viewingBlock?.pageId === id) {
-        openDesk()
-      }
-      setBeside((current) => {
-        if (current?.pageId === id) {
-          window.localStorage.removeItem(BESIDE_KEY)
-          setPaneFocus('main')
-          return null
-        }
-        return current
-      })
-      if (spaceForPage) await refreshTree(spaceForPage)
+      forgetPages([id])
+      if (space) await refreshTree(space)
       showUndo('Moved to trash', () => restorePage(id))
     },
-    [dropPages, openDesk, page, refreshTree, restorePage, spaceId, spaces]
+    [forgetPages, refreshTree, restorePage]
   )
-
-  const deletePageRef = useRef(deletePage)
-  useEffect(() => {
-    deletePageRef.current = deletePage
-  }, [deletePage])
 
   const pasteJsonFromClipboard = useCallback(
     async (nextSpaceId: string, options?: SelectPageOptions) => {
@@ -1089,67 +1285,60 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         return
       }
       const create = async (text: string, asText: boolean): Promise<void> => {
-        try {
-          const created = await createPage(
-            nextSpaceId,
-            'json',
-            defaultPageTitle('json'),
-            text,
-            options
-          )
-          clearError()
-          showUndo(
-            asText ? 'Pasted as text into a new JSON page' : 'Pasted into a new JSON page',
-            () => deletePageRef.current(created.id)
-          )
-        } catch (cause) {
-          showError(errorText(cause, 'Could not create the page'))
-        }
+        const created = await createPage(
+          nextSpaceId,
+          'json',
+          defaultPageTitle('json'),
+          text,
+          options
+        )
+        if (!created) return
+        clearError()
+        showUndo(
+          asText ? 'Pasted as text into a new JSON page' : 'Pasted into a new JSON page',
+          () => deletePage(created.id)
+        )
       }
       const pasted = await resolveJsonPaste(raw, preview, {
         onCsv: (csv) => {
-          void createPage(nextSpaceId, 'csv', defaultPageTitle('csv'), csv, options).catch(
-            (cause) => showError(errorText(cause, 'Could not make a table'))
-          )
+          void createPage(nextSpaceId, 'csv', defaultPageTitle('csv'), csv, options)
         },
         onText: (text) => void create(text, true)
       })
       if (pasted) await create(pasted.text, pasted.asText)
     },
-    [createPage, preview]
+    [createPage, deletePage, preview]
   )
 
   const openBeside = useCallback(
     async (id: string, nextSpaceId: string) => {
       if (isDeskPageId(id) || isGuidePageId(id) || isBlockPageId(id)) return
-      if (pageRef.current?.id === id) return
+      const main = pageRef.current
+      // A block page and its own page side by side would both write the same document.
+      if (main?.id === id || parseBlockPageId(main?.id ?? '')?.pageId === id) return
       if (!pagesByIdRef.current[id]) {
-        const next = await api.pages.get({ id })
-        storePage(next)
+        try {
+          storePage(await api.pages.get({ id }))
+        } catch (cause) {
+          showError(errorText(cause, 'Could not open the page'))
+          return
+        }
       }
-      const ref = { pageId: id, spaceId: nextSpaceId }
-      setBeside(ref)
+      commitBeside({ pageId: id, spaceId: nextSpaceId })
       setPaneFocus('beside')
-      window.localStorage.setItem(BESIDE_KEY, JSON.stringify(ref))
-      setTabs((current) => {
-        if (!current.some((tab) => tab.pageId === id)) return current
-        const host = pageRef.current?.spaceId ?? nextSpaceId
-        const pinned = pinDesk(
-          current.filter((tab) => tab.pageId !== id),
-          host
+      if (tabsRef.current.some((tab) => tab.pageId === id)) {
+        commitTabs(
+          pinDesk(
+            tabsRef.current.filter((tab) => tab.pageId !== id),
+            main?.spaceId ?? nextSpaceId
+          )
         )
-        window.localStorage.setItem(TABS_KEY, JSON.stringify(pinned))
-        return pinned
-      })
+      }
     },
-    [storePage]
+    [commitBeside, commitTabs, storePage]
   )
 
-  const closeBeside = useCallback(() => {
-    setBeside(null)
-    setPaneFocus('main')
-    window.localStorage.removeItem(BESIDE_KEY)
-  }, [])
+  const closeBeside = useCallback(() => commitBeside(null), [commitBeside])
 
   const exportSpace = useCallback(async (id: string) => {
     try {
@@ -1165,38 +1354,40 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       const space = await api.spaces.importFromFolder()
       if (!space) return
       await refreshSpaces()
-      setOpenSpaceIds((current) => [...current, space.id])
-      setSpaceId(space.id)
+      openSpace(space.id)
+      enterSpace(space.id)
       clearError()
     } catch (cause) {
       showError(errorText(cause, 'Failed to import space'))
     }
-  }, [refreshSpaces])
+  }, [enterSpace, openSpace, refreshSpaces])
 
   const movePage = useCallback(
     async (input: { id: string; folderId?: string | null; beforeId?: string | null }) => {
+      const space = spaceOfPage(treesRef.current, input.id) ?? spaceIdRef.current
       try {
         await api.pages.move(input)
       } catch (cause) {
         showError(errorText(cause, 'Could not move the page'))
         return
       }
-      if (spaceId) await refreshTree(spaceId)
+      if (space) await refreshTree(space)
     },
-    [refreshTree, spaceId]
+    [refreshTree]
   )
 
   const moveFolder = useCallback(
     async (input: { id: string; parentId?: string | null; beforeId?: string | null }) => {
+      const space = spaceOfFolder(treesRef.current, input.id) ?? spaceIdRef.current
       try {
         await api.folders.move(input)
       } catch (cause) {
         showError(errorText(cause, 'Could not move the folder'))
         return
       }
-      if (spaceId) await refreshTree(spaceId)
+      if (space) await refreshTree(space)
     },
-    [refreshTree, spaceId]
+    [refreshTree]
   )
 
   const value = useMemo<WorkspaceContextValue>(
