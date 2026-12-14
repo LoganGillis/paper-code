@@ -13,3 +13,10 @@ describe('newMenuEntries', () => {
     expect(newMenuEntries({ withFolder: true }).at(-1)?.label).toBe('New folder')
   })
 })
+
+describe('newMenuEntries with every import', () => {
+  it('offers a page from the clipboard and many files', () => {
+    const keys = newMenuEntries({ importAll: true, withFolder: true }).map((entry) => entry.key)
+    expect(keys).toEqual([...PAGE_TYPE_IDS, 'paste', 'import-files', 'new-folder'])
+  })
+})

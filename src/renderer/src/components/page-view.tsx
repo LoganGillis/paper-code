@@ -36,6 +36,7 @@ import { cn } from '@/lib/utils'
 import { EditorBar, EditorBarButton, Segmented } from '@/components/editor-bar'
 import { PageActions } from '@/components/page-actions'
 import { OutputDock } from '@/components/output-panel'
+import { registerPane } from '@/lib/page-panes'
 import { useSavedFlash } from '@/components/saved-flash'
 import { useRunClock } from '@/lib/run-clock'
 
@@ -280,6 +281,16 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
     [edit, flushAll, page.id, restorePageVersion]
   )
 
+  // Menus, tabs, and the palette save this pane's typing before they read or copy the page.
+  useEffect(
+    () =>
+      registerPane(blockRef?.pageId ?? page.id, {
+        flush: flushAll,
+        restoreVersion: blockRef ? undefined : restoreVersion
+      }),
+    [blockRef, flushAll, page.id, restoreVersion]
+  )
+
   const writeJson = useCallback(
     (next: string, message: string) => {
       const previous = sourceRef.current
@@ -439,11 +450,7 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
             />
           )
         }
-        actions={
-          blockRef || isGuidePageId(page.id) ? null : (
-            <PageActions page={page} onRestoreVersion={restoreVersion} />
-          )
-        }
+        actions={<PageActions page={page} />}
         state={
           toolPage && !blockRef ? (
             <DescriptionField

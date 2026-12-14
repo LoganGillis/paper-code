@@ -1,4 +1,5 @@
 import type { IconColorId, IconName } from './icons'
+import type { PageFormatId } from './page-formats'
 
 export const RPC_CHANNEL = 'desktop:rpc'
 
@@ -135,10 +136,20 @@ export type TabRef = {
   spaceId: string
 }
 
+/** Files read for an import, and the ones that could not be read with the reason. */
+export type PickedFiles = {
+  files: Array<{ name: string; content: string }>
+  skipped: Array<{ name: string; reason: string }>
+}
+
 export type AppApi = {
   app: {
     getConfig: () => Promise<AppConfig>
     pickCsv: () => Promise<{ name: string; content: string; type: 'csv' | 'json' } | null>
+    /** Lets the user pick any number of files to import. Null when cancelled. */
+    pickFiles: () => Promise<PickedFiles | null>
+    /** Saves one page to a file the user picks: the path written, or null when cancelled. */
+    exportPage: (input: { id: string; format?: PageFormatId }) => Promise<string | null>
     getUpdateStatus: () => Promise<UpdateStatus>
     checkForUpdates: () => Promise<UpdateStatus>
     quitAndInstall: () => Promise<void>

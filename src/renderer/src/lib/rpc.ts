@@ -16,6 +16,8 @@ export const api: AppApi = {
   app: {
     getConfig: () => invoke('app.getConfig'),
     pickCsv: () => invoke('app.pickCsv'),
+    pickFiles: () => invoke('app.pickFiles'),
+    exportPage: (input) => invoke('app.exportPage', input),
     getUpdateStatus: () => invoke('app.getUpdateStatus'),
     checkForUpdates: () => invoke('app.checkForUpdates'),
     quitAndInstall: () => invoke('app.quitAndInstall'),

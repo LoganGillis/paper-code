@@ -12,6 +12,19 @@ export function setEncryptionAvailable(value: boolean): void {
   encryption = value
 }
 
+const saves: string[] = []
+let lastSave: { defaultPath?: string } | null = null
+
+/** Queues the path the next save dialog returns. With nothing queued, the dialog is cancelled. */
+export function saveNext(path: string): void {
+  saves.push(path)
+}
+
+/** The options the last save dialog was opened with. */
+export function lastSaveOptions(): { defaultPath?: string } | null {
+  return lastSave
+}
+
 export const app = {
   isPackaged: false,
   getName: (): string => 'Paper',
@@ -32,6 +45,13 @@ export const dialog = {
   showOpenDialog: async (): Promise<{ canceled: boolean; filePaths: string[] }> => {
     const next = picks.shift()
     return next ? { canceled: false, filePaths: next } : { canceled: true, filePaths: [] }
+  },
+  showSaveDialog: async (options: {
+    defaultPath?: string
+  }): Promise<{ canceled: boolean; filePath: string }> => {
+    lastSave = options
+    const next = saves.shift()
+    return next ? { canceled: false, filePath: next } : { canceled: true, filePath: '' }
   }
 }
 

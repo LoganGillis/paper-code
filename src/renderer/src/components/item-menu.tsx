@@ -26,6 +26,7 @@ export function ItemMenu({
   onUnarchive,
   onRestore,
   onSecrets,
+  extra,
   deleteHint,
   deleteLabel,
   archiveHint,
@@ -38,6 +39,8 @@ export function ItemMenu({
   onUnarchive?: () => void
   onRestore?: () => void
   onSecrets?: () => void
+  /** More items after Copy, such as a page's tools. */
+  extra?: React.ReactNode
   /** When set, Delete is disabled and shows this reason (e.g. "Unlock to delete"). */
   deleteHint?: string
   /** When set, Archive and Unarchive are disabled and show this reason. */
@@ -81,6 +84,8 @@ export function ItemMenu({
           <Copy className="size-3.5" />
           Copy
         </DropdownMenuItem>
+        {extra}
+        {extra && (onArchive || onUnarchive || onRestore) ? <DropdownMenuSeparator /> : null}
         {onArchive ? (
           <DropdownMenuItem disabled={Boolean(archiveHint)} onSelect={onArchive}>
             <Archive className="size-3.5" />
