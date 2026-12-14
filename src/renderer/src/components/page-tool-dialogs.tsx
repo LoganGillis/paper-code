@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { Page, PageVersion, RunRecord } from '@shared/api'
+import type { Page, PageVersionInfo, RunRecord } from '@shared/api'
 import { buildGuideDataPages, isGuideDataPageId } from '@shared/guide-data'
 import { displayTitle } from '@shared/titles'
 import { EmptyState } from '@/components/empty-state'
@@ -124,9 +124,15 @@ function PageInfoDialog({
   )
 }
 
+function sizeLabel(chars: number): string {
+  if (chars < 1024) return `${chars} B`
+  if (chars < 1024 * 1024) return `${Math.round(chars / 1024)} KB`
+  return `${(chars / 1024 / 1024).toFixed(1)} MB`
+}
+
 function HistoryDialog({ pageId }: { pageId: string }): React.JSX.Element {
   const { restorePageVersion } = useWorkspace()
-  const [versions, setVersions] = useState<PageVersion[] | null>(null)
+  const [versions, setVersions] = useState<PageVersionInfo[] | null>(null)
 
   useEffect(() => {
     void api.pages
@@ -164,7 +170,9 @@ function HistoryDialog({ pageId }: { pageId: string }): React.JSX.Element {
               >
                 <div>
                   <p className="text-sm">{version.title || 'Untitled'}</p>
-                  <p className="text-[12px] text-muted-foreground">{when(version.createdAt)}</p>
+                  <p className="text-[12px] text-muted-foreground">
+                    {when(version.createdAt)} · {sizeLabel(version.size)}
+                  </p>
                 </div>
                 <Button
                   type="button"

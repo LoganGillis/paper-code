@@ -6,7 +6,9 @@ export const DB_FLAGS = {
   /** The sample space was created once; never seed again, even when every space is deleted. */
   seeded: 1,
   /** Run history written before redaction (Paper 0.1.8 and older) was scrubbed. */
-  runsScrubbed: 2
+  runsScrubbed: 2,
+  /** Versions saved before images were shared had theirs moved to `ImageBlob`. */
+  versionImagesShared: 4
 } as const
 
 export type DbFlag = (typeof DB_FLAGS)[keyof typeof DB_FLAGS]

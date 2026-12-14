@@ -40,7 +40,7 @@ import type {
   Page,
   PageSummary,
   PageType,
-  PageVersion,
+  PageVersionInfo,
   RunRecord,
   RunResult,
   Space,
@@ -61,9 +61,11 @@ import {
   shouldSnapshot,
   trashFolderTree,
   uniqueTitle,
+  VERSION_GAP_MS,
   versionsToList,
   versionsToPrune
 } from './page-rules'
+import { deflateImages, dropUnusedImages, insertVersion, versionContent } from './version-store'
 import { lockedInFolderMessage, lockedInSpaceMessage } from '../shared/locks'
 import {
   placeFolder,
@@ -345,20 +347,18 @@ function serializeSecret(secret: { id: string; key: string; spaceId: string; upd
   }
 }
 
-function serializeVersion(row: {
+function serializeVersionInfo(row: {
   id: string
   pageId: string
   title: string
-  content: string
-  description: string
+  size: number
   createdAt: Date
-}): PageVersion {
+}): PageVersionInfo {
   return {
     id: row.id,
     pageId: row.pageId,
     title: row.title,
-    content: row.content,
-    description: row.description,
+    size: row.size,
     createdAt: row.createdAt.toISOString()
   }
 }
@@ -401,35 +401,30 @@ async function snapshotPage(
   tx: Tx,
   page: { id: string; title: string; content: string; description: string },
   force = false
-): Promise<{
-  id: string
-  pageId: string
-  title: string
-  content: string
-  description: string
-  createdAt: Date
-}> {
+): Promise<{ id: string; pageId: string; title: string; size: number; createdAt: Date }> {
   const now = new Date()
   const last = await tx.pageVersion.findFirst({
     where: { pageId: page.id },
     orderBy: { createdAt: 'desc' }
   })
-  if (last && !shouldSnapshot(last, page, force, now)) return last
-  const created = await tx.pageVersion.create({
-    data: {
-      pageId: page.id,
-      title: page.title,
-      content: page.content,
-      description: page.description
-    }
-  })
+  // Too soon for an autosave whatever changed: skip hashing the page's images.
+  if (last && !force && now.getTime() - last.createdAt.getTime() < VERSION_GAP_MS) return last
+  const deflated = deflateImages(page.content)
+  if (last && !shouldSnapshot(last, { ...page, content: deflated.content }, force, now)) {
+    return last
+  }
+  const created = await insertVersion(
+    tx,
+    { pageId: page.id, title: page.title, description: page.description, content: page.content },
+    deflated
+  )
   const history = await tx.pageVersion.findMany({
     where: { pageId: page.id },
     select: { id: true, createdAt: true }
   })
-  await deleteByIds(versionsToPrune(history, now), (chunk) =>
-    tx.pageVersion.deleteMany({ where: { id: { in: chunk } } })
-  )
+  const stale = versionsToPrune(history, now)
+  await deleteByIds(stale, (chunk) => tx.pageVersion.deleteMany({ where: { id: { in: chunk } } }))
+  if (stale.length > 0) await dropUnusedImages(tx)
   return created
 }
 
@@ -1021,6 +1016,7 @@ export const procedures: AppApi = {
       await withTransaction(async (tx) => {
         assertNotLocked(await pageOrGone(tx, data.id), 'purge')
         await tx.page.delete({ where: { id: data.id } })
+        await dropUnusedImages(tx)
       })
     },
     listVersions: async (input) => {
@@ -1031,16 +1027,28 @@ export const procedures: AppApi = {
       })
       const rows = await getPrisma().pageVersion.findMany({
         where: { id: { in: versionsToList(history, new Date()) } },
+        select: { id: true, pageId: true, title: true, size: true, createdAt: true },
         orderBy: { createdAt: 'desc' }
       })
-      return rows.map(serializeVersion)
+      return rows.map(serializeVersionInfo)
+    },
+    getVersion: async (input) => {
+      const data = z.object({ id: z.string().min(1), versionId: z.string().min(1) }).parse(input)
+      const prisma = getPrisma()
+      const version = await prisma.pageVersion.findUnique({ where: { id: data.versionId } })
+      if (!version || version.pageId !== data.id) throw new Error('That version no longer exists.')
+      return {
+        ...serializeVersionInfo(version),
+        content: await versionContent(prisma, version),
+        description: version.description
+      }
     },
     snapshot: async (input) => {
       const data = idInput.parse(input)
       const version = await withTransaction(async (tx) =>
         snapshotPage(tx, await tx.page.findUniqueOrThrow({ where: { id: data.id } }), true)
       )
-      return serializeVersion(version)
+      return serializeVersionInfo(version)
     },
     restoreVersion: async (input) => {
       const data = z.object({ id: z.string().min(1), versionId: z.string().min(1) }).parse(input)
@@ -1048,14 +1056,15 @@ export const procedures: AppApi = {
         const page = await tx.page.findUniqueOrThrow({ where: { id: data.id } })
         const version = await tx.pageVersion.findUniqueOrThrow({ where: { id: data.versionId } })
         if (version.pageId !== page.id) throw new Error('Version does not belong to this page.')
-        assertEditable(page, version)
+        const restored = { ...version, content: await versionContent(tx, version) }
+        assertEditable(page, restored)
         await snapshotPage(tx, page, true)
         return tx.page.update({
           where: { id: page.id },
           data: {
-            title: version.title,
-            content: version.content,
-            description: version.description
+            title: restored.title,
+            content: restored.content,
+            description: restored.description
           }
         })
       })

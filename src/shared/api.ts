@@ -39,13 +39,18 @@ export type Page = PageSummary & {
   updatedAt: string
 }
 
-export type PageVersion = {
+/** A saved version without its content: `size` is the content's length in characters. */
+export type PageVersionInfo = {
   id: string
   pageId: string
   title: string
+  size: number
+  createdAt: string
+}
+
+export type PageVersion = PageVersionInfo & {
   content: string
   description: string
-  createdAt: string
 }
 
 export type RunRecord = {
@@ -289,9 +294,11 @@ export type AppApi = {
       folderId?: string | null
       beforeId?: string | null
     }) => Promise<void>
-    listVersions: (input: { id: string }) => Promise<PageVersion[]>
+    /** Newest first, without content: load one with `getVersion`. */
+    listVersions: (input: { id: string }) => Promise<PageVersionInfo[]>
+    getVersion: (input: { id: string; versionId: string }) => Promise<PageVersion>
     restoreVersion: (input: { id: string; versionId: string }) => Promise<Page>
-    snapshot: (input: { id: string }) => Promise<PageVersion>
+    snapshot: (input: { id: string }) => Promise<PageVersionInfo>
     listRuns: (input: { id: string }) => Promise<RunRecord[]>
   }
   run: {

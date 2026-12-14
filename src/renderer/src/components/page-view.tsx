@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorView } from '@codemirror/view'
 import { toast } from 'sonner'
-import { ArrowLeft, Plus, X } from 'lucide-react'
+import { ArrowLeft, ImagePlus, Lock, Plus, X } from 'lucide-react'
 import { defaultPageTitle } from '@shared/titles'
 import { ICON_ACCENT } from '@shared/icons'
 import { PAGE_TYPES } from '@shared/page-types'
@@ -21,7 +21,11 @@ import { clearError, errorText, showError, showUndo } from '@/lib/notify'
 import { CsvPane } from '@/components/csv-pane'
 import { JsonPane } from '@/components/json-pane'
 import { IconBadge, IconPicker } from '@/components/icon-picker'
-import { MarkdownEditor } from '@/components/markdown-editor'
+import { MarkdownEditor, type MarkdownEditorApi } from '@/components/markdown-editor'
+import { PageBreadcrumbs } from '@/components/page-breadcrumbs'
+import { CoverPicker, PageCover } from '@/components/page-cover'
+import { docWordCount, editedAgo } from '@/lib/page-meta'
+import { useNow } from '@/lib/use-now'
 import { DeskBlotter } from '@/components/desk-blotter'
 import { GuidePane } from '@/components/guide-pane'
 import { isDeskPageId } from '@/lib/desk'
@@ -155,6 +159,28 @@ function useDebouncedSaver(
   return saver
 }
 
+/** "Edited 3 min ago · 512 words" under a Markdown page's title. */
+function PageMeta({ page, locked }: { page: Page; locked: boolean }): React.JSX.Element {
+  const now = useNow(30_000)
+  const words = useMemo(() => docWordCount(page.content), [page.content])
+  return (
+    <p className="paper-page-meta mt-2 mb-5 flex items-center gap-1.5">
+      {locked ? (
+        <>
+          <Lock className="size-3" />
+          <span>Locked</span>
+          <span aria-hidden>·</span>
+        </>
+      ) : null}
+      <span>Edited {editedAgo(page.updatedAt, now)}</span>
+      <span aria-hidden>·</span>
+      <span>
+        {words.toLocaleString()} {words === 1 ? 'word' : 'words'}
+      </span>
+    </p>
+  )
+}
+
 function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.Element {
   const {
     renamePage,
@@ -189,6 +215,8 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
     setTitle(next)
   }, [])
   const [restored, setRestored] = useState(0)
+  const [cover, setCover] = useState<string | null>(null)
+  const editorApi = useRef<MarkdownEditorApi>(null)
   // A script saved over this page: show the stored text, as a restore does.
   const reloaded = pageReloads[page.id] ?? 0
   const seenReload = useRef(reloaded)
@@ -395,59 +423,124 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
 
   useEffect(() => () => clearRunDraft(page.id), [page.id])
 
-  return (
-    <article
-      className="accent-select flex h-full min-h-0 flex-col select-text"
-      style={{ '--page-accent': ICON_ACCENT[page.iconColor] } as React.CSSProperties}
+  const accent = { '--page-accent': ICON_ACCENT[page.iconColor] } as React.CSSProperties
+  const breadcrumb = blockRef ? (
+    <button
+      type="button"
+      className="inline-flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground"
+      onClick={() => void selectPage(blockRef.pageId, page.spaceId)}
     >
+      <ArrowLeft className="size-3.5" />
+      {parentPage?.title || 'Back'}
+    </button>
+  ) : isGuidePageId(page.id) ? null : (
+    <PageBreadcrumbs page={page} title={title} />
+  )
+  const iconControl = (size: 'lg' | 'xl'): React.JSX.Element =>
+    locked || blockRef ? (
+      <IconBadge
+        icon={page.icon}
+        color={page.iconColor}
+        className={size === 'xl' ? 'size-14 rounded-xl' : 'size-9'}
+      />
+    ) : (
+      <IconPicker
+        icon={page.icon}
+        color={page.iconColor}
+        size={size}
+        onChange={(appearance) => void updatePageAppearance(page.id, appearance)}
+      />
+    )
+  const titleControl = (className: string): React.JSX.Element =>
+    blockRef || locked ? (
+      <h1 className={cn('w-full truncate', className)}>{page.title}</h1>
+    ) : (
+      <input
+        value={title}
+        aria-label="Page title"
+        className={cn(
+          'w-full min-w-0 bg-transparent outline-none placeholder:text-muted-foreground/50',
+          className
+        )}
+        placeholder="Untitled"
+        maxLength={PAGE_TITLE_MAX}
+        onChange={(event) => typeTitle(event.target.value)}
+        onBlur={() => void commitTitle()}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== 'ArrowDown') return
+          event.preventDefault()
+          event.currentTarget.blur()
+          // Enter goes on to the page's text, as in Notion.
+          if (page.type === 'markdown') editorApi.current?.focusStart()
+        }}
+      />
+    )
+
+  if (page.type === 'markdown') {
+    return (
+      <article className="accent-select flex h-full min-h-0 flex-col select-text" style={accent}>
+        <div className="paper-page-bar flex h-11 shrink-0 items-center gap-2 pr-3 pl-6">
+          <div className="min-w-0 flex-1">{breadcrumb}</div>
+          <PageActions page={page} />
+        </div>
+        <div className="paper-page-scroll min-h-0 flex-1 overflow-auto">
+          {cover ? (
+            <PageCover
+              cover={cover}
+              editable={!locked}
+              onChange={(next) => editorApi.current?.setCover(next)}
+            />
+          ) : null}
+          <div className="w-full max-w-3xl px-10 pr-12 pb-8">
+            <header className={cn('group/header relative px-1', cover ? '-mt-9' : 'pt-10')}>
+              {iconControl('xl')}
+              <div className="flex h-8 items-center gap-1">
+                {!locked && !cover ? (
+                  <CoverPicker current={null} onPick={(next) => editorApi.current?.setCover(next)}>
+                    <button
+                      type="button"
+                      className="paper-header-action opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100"
+                    >
+                      <ImagePlus className="size-3.5" />
+                      Add cover
+                    </button>
+                  </CoverPicker>
+                ) : null}
+              </div>
+              {titleControl(
+                'text-[2.5rem] leading-[1.15] font-bold tracking-[-0.035em] text-foreground'
+              )}
+              <PageMeta page={page} locked={locked} />
+            </header>
+            <MarkdownEditor
+              ref={editorApi}
+              onCover={setCover}
+              content={source}
+              restoreFocus={active && preserveEditorFocus}
+              pageId={page.id}
+              spaceId={page.spaceId}
+              readOnly={locked}
+              spellcheck={page.spellcheck}
+              placeholder={locked ? '' : undefined}
+              onChange={(content) => {
+                edit(content)
+                saveContent(content)
+              }}
+              active={active}
+            />
+          </div>
+        </div>
+      </article>
+    )
+  }
+
+  return (
+    <article className="accent-select flex h-full min-h-0 flex-col select-text" style={accent}>
       <PageHeader
         wide={toolPage}
-        icon={
-          locked || blockRef ? (
-            <IconBadge icon={page.icon} color={page.iconColor} className="size-9" />
-          ) : (
-            <IconPicker
-              icon={page.icon}
-              color={page.iconColor}
-              size="lg"
-              onChange={(appearance) => void updatePageAppearance(page.id, appearance)}
-            />
-          )
-        }
-        breadcrumb={
-          blockRef ? (
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground"
-              onClick={() => void selectPage(blockRef.pageId, page.spaceId)}
-            >
-              <ArrowLeft className="size-3.5" />
-              {parentPage?.title || 'Back'}
-            </button>
-          ) : null
-        }
-        title={
-          blockRef || locked ? (
-            <h1 className="w-full truncate text-[2.2rem] leading-[1.15] font-semibold tracking-[-0.04em]">
-              {page.title}
-            </h1>
-          ) : (
-            <input
-              value={title}
-              aria-label="Page title"
-              className="w-full min-w-0 bg-transparent text-[2.2rem] leading-[1.15] font-semibold tracking-[-0.04em] outline-none placeholder:text-muted-foreground/70"
-              placeholder="Untitled"
-              maxLength={PAGE_TITLE_MAX}
-              onChange={(event) => typeTitle(event.target.value)}
-              onBlur={() => void commitTitle()}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter') return
-                event.preventDefault()
-                event.currentTarget.blur()
-              }}
-            />
-          )
-        }
+        icon={iconControl('lg')}
+        breadcrumb={breadcrumb}
+        title={titleControl('text-[2.2rem] leading-[1.15] font-semibold tracking-[-0.04em]')}
         actions={<PageActions page={page} />}
         state={
           toolPage && !blockRef ? (
@@ -461,25 +554,6 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
           ) : null
         }
       />
-
-      {page.type === 'markdown' ? (
-        <div className="min-h-0 w-full max-w-3xl flex-1 overflow-auto px-10 pr-12 pb-8">
-          <MarkdownEditor
-            content={source}
-            restoreFocus={active && preserveEditorFocus}
-            pageId={page.id}
-            spaceId={page.spaceId}
-            readOnly={locked}
-            spellcheck={page.spellcheck}
-            placeholder={locked ? '' : undefined}
-            onChange={(content) => {
-              edit(content)
-              saveContent(content)
-            }}
-            active={active}
-          />
-        </div>
-      ) : null}
 
       {isCsv ? (
         <CsvPane
@@ -599,7 +673,7 @@ export function PageView(): React.JSX.Element {
         return (
           <div
             key={tab.pageId}
-            className={cn('absolute inset-0 min-h-0 bg-paper', active ? 'z-10' : 'hidden')}
+            className={cn('absolute inset-0 min-h-0 bg-paper', active ? 'z-10' : 'paper-pane-idle')}
             aria-hidden={!active}
           >
             <ErrorBoundary label="This page">

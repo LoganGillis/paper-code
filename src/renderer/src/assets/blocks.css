@@ -732,3 +732,186 @@ button:hover > .paper-date {
 .tiptap .ProseMirror-selectednode.paper-toc {
   outline: none;
 }
+
+/* Placeholders: one per empty block, on the line with the caret. */
+.tiptap:not(.tiptap-compact) .is-empty[data-placeholder]::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+}
+
+.tiptap:not(.tiptap-compact):not(.ProseMirror-focused) p.is-empty:not(.is-editor-empty)::before {
+  content: none;
+}
+
+/* Block handle */
+.paper-block-handle {
+  gap: 0;
+  height: 24px;
+  animation: paper-handle-in 120ms ease-out;
+}
+
+.paper-block-handle-button {
+  display: inline-flex;
+  width: 20px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  color: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+  transition:
+    background-color 80ms,
+    color 80ms;
+}
+
+.paper-block-handle-button:hover,
+.paper-block-handle-button[data-state='open'] {
+  background: color-mix(in oklab, var(--foreground) 7%, transparent);
+  color: var(--foreground);
+}
+
+.paper-block-handle[data-dragging] {
+  opacity: 0;
+}
+
+@keyframes paper-handle-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.paper-dropcursor {
+  border-radius: 2px;
+}
+
+.paper-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--foreground) 18%, transparent);
+}
+
+/* Selection toolbar */
+.paper-bubble {
+  animation: paper-handle-in 100ms ease-out;
+}
+
+.paper-bubble-button {
+  display: inline-flex;
+  height: 28px;
+  min-width: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: color-mix(in oklab, var(--foreground) 78%, transparent);
+}
+
+.paper-bubble-button:hover,
+.paper-bubble-button[data-state='open'],
+.paper-bubble-button[aria-pressed='true'] {
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+  color: var(--foreground);
+}
+
+.paper-bubble-button:disabled {
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .paper-block-handle,
+  .paper-bubble {
+    animation: none;
+  }
+}
+
+/* Page header: breadcrumbs, cover, meta */
+.paper-crumbs {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+
+.paper-crumb {
+  border-radius: 6px;
+  padding: 2px 6px;
+  line-height: 1.4;
+}
+
+button.paper-crumb:hover {
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+  color: var(--foreground);
+}
+
+.paper-header-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  transition:
+    opacity 120ms,
+    background-color 80ms;
+}
+
+.paper-header-action:hover,
+.paper-header-action[data-state='open'] {
+  opacity: 1;
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
+  color: var(--foreground);
+}
+
+.paper-page-meta {
+  font-size: 12.5px;
+  color: color-mix(in oklab, var(--muted-foreground) 85%, transparent);
+}
+
+.paper-cover {
+  box-shadow: inset 0 -1px 0 color-mix(in oklab, var(--foreground) 6%, transparent);
+}
+
+.dark .paper-cover {
+  filter: saturate(0.85) brightness(0.62);
+}
+
+.paper-cover-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 12px;
+  color: oklch(0.3 0.01 250);
+  background: color-mix(in oklab, white 78%, transparent);
+  backdrop-filter: blur(6px);
+}
+
+.paper-cover-button:hover,
+.paper-cover-button[data-state='open'] {
+  background: white;
+}
+
+.paper-cover + div .icon-chip {
+  box-shadow: 0 0 0 4px var(--paper);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .paper-header-action {
+    transition: none;
+  }
+}
+
+/* Long pages: text blocks off screen skip layout and paint until scrolled near. */
+.tiptap:not(.tiptap-compact) > :is(p, h1, h2, h3, ul, ol, blockquote) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1.8em;
+}
+
+/* Background tabs keep their layout, so switching back does not lay the page out again. */
+.paper-pane-idle {
+  content-visibility: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}

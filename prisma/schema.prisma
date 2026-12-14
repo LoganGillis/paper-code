@@ -74,12 +74,37 @@ model PageVersion {
   title       String
   content     String
   description String   @default("")
+  /// Length of the full content, images included.
+  size        Int      @default(0)
   createdAt   DateTime @default(now())
 
   pageId String
   page   Page   @relation(fields: [pageId], references: [id], onDelete: Cascade)
 
+  images VersionImage[]
+
   @@index([pageId, createdAt])
+}
+
+/// An image `data:` URL stored once and shared by every version that contains it.
+model ImageBlob {
+  hash      String   @id
+  data      String
+  size      Int
+  createdAt DateTime @default(now())
+
+  versions VersionImage[]
+}
+
+/// Which stored images a version's content refers to.
+model VersionImage {
+  versionId String
+  version   PageVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+  hash      String
+  blob      ImageBlob   @relation(fields: [hash], references: [hash], onDelete: Cascade)
+
+  @@id([versionId, hash])
+  @@index([hash])
 }
 
 /// Past runs of a script page.

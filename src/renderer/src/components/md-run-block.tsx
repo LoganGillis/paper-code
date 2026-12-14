@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { Node, mergeAttributes } from '@tiptap/core'
-import { NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react'
+import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react'
 import type { ReactNodeViewProps } from '@tiptap/react'
 import { Maximize2, SquareArrowOutUpRight } from 'lucide-react'
 import { CodeEditor } from '@/components/code-editor'
@@ -203,6 +203,8 @@ function RunnableCodeView({
       ) : run ? (
         <InlineOutput run={run} running={running} timing={timing} onClear={clear} />
       ) : null}
+      {/* The text lives in the CodeMirror view above; ProseMirror's copy stays out of sight. */}
+      <NodeViewContent className="hidden" aria-hidden />
     </NodeViewWrapper>
   )
 }
