@@ -1,27 +1,26 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { dirname, extname, join } from 'node:path'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { dirname, join, posix } from 'node:path'
 import { dialog, BrowserWindow } from 'electron'
 import { docToMarkdown, markdownToDoc } from '../shared/markdown-transfer'
 import type { PageType } from '../shared/api'
 import { exportedType, extensionForType } from '../shared/page-types'
 import type { IconColorId, IconName } from '../shared/icons'
 import { parseBackup, parseManifest, type Backup, type Manifest } from './backup-schema'
-import { getPrisma } from './db'
-import { resolveInside } from './safe-path'
+import { getPrisma, withTransaction } from './db'
+import { relinkPages, remapPageIds } from './page-links'
+import { KEEP_RUNS, versionsToPrune } from './page-rules'
+import { allSecretValues, redactStoredRun } from './run-secrets'
+import {
+  assertInside,
+  isMissingFile,
+  MAX_IMPORT_BYTES,
+  MAX_PAGE_FILE_BYTES,
+  readTextFile,
+  resolveInside,
+  safeSegment
+} from './safe-path'
 
-function safeSegment(value: string): string {
-  let cleaned = ''
-  for (const char of value) {
-    const code = char.charCodeAt(0)
-    cleaned += code < 32 || '<>:"/\\|?*'.includes(char) ? '-' : char
-  }
-  cleaned = cleaned.trim()
-  return cleaned || 'Untitled'
-}
-
-function extFor(type: string): string {
-  return extensionForType(type)
-}
+const IMPORT_TIMEOUT_MS = 120_000
 
 function fileBody(type: PageType, content: string): string {
   if (type === 'markdown') return docToMarkdown(content)
@@ -46,6 +45,11 @@ function uniquePath(used: Set<string>, dir: string, base: string, ext: string): 
   return path
 }
 
+/** The title an export without titles implies: the file name without its last extension. */
+export function titleFromPath(path: string): string {
+  return posix.basename(path, posix.extname(path)).trim() || 'Untitled'
+}
+
 async function pickDirectory(title: string): Promise<string | null> {
   const parent = BrowserWindow.getFocusedWindow()
   const picked = parent
@@ -61,9 +65,12 @@ async function pickDirectory(title: string): Promise<string | null> {
 export async function exportSpace(spaceId: string): Promise<string | null> {
   const destRoot = await pickDirectory('Export space')
   if (!destRoot) return null
+  return exportSpaceTo(spaceId, destRoot)
+}
 
-  const prisma = getPrisma()
-  const space = await prisma.space.findUniqueOrThrow({
+/** Writes a space as files plus `paper.json` into a new folder under `destRoot`. */
+export async function exportSpaceTo(spaceId: string, destRoot: string): Promise<string> {
+  const space = await getPrisma().space.findUniqueOrThrow({
     where: { id: spaceId },
     include: { folders: true, pages: true, secrets: true }
   })
@@ -77,8 +84,7 @@ export async function exportSpace(spaceId: string): Promise<string | null> {
     const folder = folderById.get(id)
     if (!folder) return ''
     const parent = folder.parentId ? folderName(folder.parentId) : ''
-    const segment = safeSegment(folder.name)
-    const path = uniquePath(used, parent, segment, '')
+    const path = uniquePath(used, parent, safeSegment(folder.name), '')
     folderPath.set(id, path)
     return path
   }
@@ -86,6 +92,12 @@ export async function exportSpace(spaceId: string): Promise<string | null> {
   for (const folder of space.folders) folderName(folder.id)
 
   const root = join(destRoot, safeSegment(space.name))
+  assertInside(destRoot, root)
+  const target = (path: string): string => {
+    const abs = join(root, ...path.split('/'))
+    assertInside(root, abs)
+    return abs
+  }
   await mkdir(root, { recursive: true })
 
   const manifest: Manifest = {
@@ -97,133 +109,161 @@ export async function exportSpace(spaceId: string): Promise<string | null> {
     },
     folders: space.folders.map((folder) => ({
       path: folderPath.get(folder.id) ?? safeSegment(folder.name),
+      name: folder.name,
       icon: folder.icon as IconName,
-      iconColor: folder.iconColor as IconColorId
+      iconColor: folder.iconColor as IconColorId,
+      sortOrder: folder.sortOrder
     })),
     pages: [],
     secretKeys: space.secrets.map((secret) => secret.key)
   }
 
   for (const folder of manifest.folders) {
-    await mkdir(join(root, ...folder.path.split('/').filter(Boolean)), { recursive: true })
+    await mkdir(target(folder.path), { recursive: true })
   }
 
   for (const page of space.pages) {
-    if (page.archived) continue
+    // Archived and trashed pages stay behind, and do not take a file name.
+    if (page.archived || page.deletedAt) continue
     const dir = page.folderId ? (folderPath.get(page.folderId) ?? '') : ''
     // An unknown type is written as Markdown, matching its `.md` file.
     const type = exportedType(page.type)
-    const path = uniquePath(used, dir, safeSegment(page.title), extFor(type))
-    const abs = join(root, ...path.split('/'))
+    const path = uniquePath(used, dir, safeSegment(page.title), extensionForType(type))
+    const abs = target(path)
     await mkdir(dirname(abs), { recursive: true })
     await writeFile(abs, fileBody(type, page.content), 'utf8')
     manifest.pages.push({
       id: page.id,
       path,
+      title: page.title,
       type,
       icon: page.icon as IconName,
       iconColor: page.iconColor as IconColorId,
-      description: page.description
+      description: page.description,
+      sortOrder: page.sortOrder
     })
   }
 
-  await writeFile(join(root, 'paper.json'), JSON.stringify(manifest, null, 2), 'utf8')
+  await writeFile(target('paper.json'), JSON.stringify(manifest, null, 2), 'utf8')
   return root
 }
 
 export async function importSpace(): Promise<string | null> {
   const source = await pickDirectory('Import space')
   if (!source) return null
+  return importSpaceFrom(source)
+}
 
-  const raw = await readFile(join(source, 'paper.json'), 'utf8').catch(() => null)
-  if (!raw) throw new Error('This folder is not a Paper export (missing paper.json).')
+function missingFilesMessage(paths: string[]): string {
+  if (paths.length === 1) {
+    return `"${paths[0]}" is missing from this export, so nothing was imported.`
+  }
+  const shown = paths.slice(0, 5).map((path) => `"${path}"`)
+  const more = paths.length > shown.length ? `, and ${paths.length - shown.length} more` : ''
+  return `${paths.length} files are missing from this export (${shown.join(', ')}${more}), so nothing was imported.`
+}
+
+/** Imports a space export folder as a new space: every file is read first, then one transaction. */
+export async function importSpaceFrom(source: string): Promise<string> {
+  let raw: string
+  try {
+    raw = await readTextFile(await resolveInside(source, 'paper.json'), MAX_PAGE_FILE_BYTES)
+  } catch (cause) {
+    if (isMissingFile(cause)) {
+      throw new Error('This folder is not a Paper export (missing paper.json).')
+    }
+    throw cause
+  }
   const warnings: string[] = []
   const manifest = parseManifest(raw, warnings)
   for (const warning of warnings) console.warn(`[import space] ${warning}`)
 
-  const files = new Map<string, string>()
+  const bodies = new Map<string, string>()
+  const missing: string[] = []
+  let total = raw.length
   for (const item of manifest.pages) {
-    files.set(item.path, await resolveInside(source, item.path))
-  }
-
-  const prisma = getPrisma()
-  const space = await prisma.space.create({
-    data: {
-      name: manifest.space.name,
-      icon: manifest.space.icon,
-      iconColor: manifest.space.iconColor
+    if (bodies.has(item.path)) continue
+    const abs = await resolveInside(source, item.path)
+    try {
+      const body = await readTextFile(abs, MAX_PAGE_FILE_BYTES)
+      total += body.length
+      if (total > MAX_IMPORT_BYTES) {
+        throw new Error('This export is too large to import (over 256 MB of files).')
+      }
+      bodies.set(item.path, body)
+    } catch (cause) {
+      if (!isMissingFile(cause)) throw cause
+      missing.push(item.path)
     }
-  })
+  }
+  if (missing.length > 0) throw new Error(missingFilesMessage(missing))
 
-  const folderIds = new Map<string, string>()
-  const sortedFolders = [...(manifest.folders ?? [])].sort(
-    (a, b) => a.path.split('/').length - b.path.split('/').length
+  return withTransaction(
+    async (tx) => {
+      const space = await tx.space.create({
+        data: {
+          name: manifest.space.name,
+          icon: manifest.space.icon,
+          iconColor: manifest.space.iconColor
+        }
+      })
+
+      const folderIds = new Map<string, string>()
+      const sortedFolders = [...manifest.folders].sort(
+        (a, b) => a.path.split('/').length - b.path.split('/').length
+      )
+      for (const folder of sortedFolders) {
+        const parts = folder.path.split('/').filter(Boolean)
+        const parentPath = parts.slice(0, -1).join('/')
+        const created = await tx.folder.create({
+          data: {
+            name: folder.name ?? parts[parts.length - 1] ?? folder.path,
+            icon: folder.icon,
+            iconColor: folder.iconColor,
+            sortOrder: folder.sortOrder ?? 0,
+            spaceId: space.id,
+            parentId: parentPath ? (folderIds.get(parentPath) ?? null) : null
+          }
+        })
+        folderIds.set(parts.join('/'), created.id)
+      }
+
+      const pageIds = new Map<string, string>()
+      const created: Array<{ id: string; type: string; content: string; description: string }> = []
+      for (const item of manifest.pages) {
+        const dir = posix.dirname(item.path)
+        const page = await tx.page.create({
+          data: {
+            title: item.title ?? titleFromPath(item.path),
+            type: item.type,
+            content: parseBody(item.type, bodies.get(item.path) ?? ''),
+            description: item.description,
+            icon: item.icon,
+            iconColor: item.iconColor,
+            sortOrder: item.sortOrder ?? 0,
+            spaceId: space.id,
+            folderId: dir && dir !== '.' ? (folderIds.get(dir) ?? null) : null
+          }
+        })
+        pageIds.set(item.id, page.id)
+        created.push(page)
+      }
+      await relinkPages(tx, created, pageIds)
+      return space.id
+    },
+    { timeout: IMPORT_TIMEOUT_MS }
   )
-  for (const folder of sortedFolders) {
-    const parts = folder.path.split('/').filter(Boolean)
-    const parentPath = parts.slice(0, -1).join('/')
-    const created = await prisma.folder.create({
-      data: {
-        name: parts[parts.length - 1] ?? folder.path,
-        icon: folder.icon,
-        iconColor: folder.iconColor,
-        spaceId: space.id,
-        parentId: parentPath ? (folderIds.get(parentPath) ?? null) : null
-      }
-    })
-    folderIds.set(folder.path, created.id)
-  }
-
-  const pageIds = new Map<string, string>()
-  for (const item of manifest.pages ?? []) {
-    const abs = files.get(item.path)
-    const rawFile = abs ? await readFile(abs, 'utf8').catch(() => '') : ''
-    const dir = dirname(item.path).replace(/^\.$/, '')
-    const created = await prisma.page.create({
-      data: {
-        title: item.path.split('/').pop()?.replace(extname(item.path), '') ?? 'Untitled',
-        type: item.type,
-        content: parseBody(item.type, rawFile),
-        description: item.description ?? '',
-        icon: item.icon,
-        iconColor: item.iconColor,
-        spaceId: space.id,
-        folderId: dir && dir !== '.' ? (folderIds.get(dir) ?? null) : null
-      }
-    })
-    pageIds.set(item.id, created.id)
-    pageIds.set(item.path, created.id)
-  }
-
-  const remap = (content: string): string => {
-    let next = content
-    for (const item of manifest.pages ?? []) {
-      const mapped = pageIds.get(item.id)
-      if (!mapped || mapped === item.id) continue
-      next = next.split(item.id).join(mapped)
-    }
-    return next
-  }
-
-  for (const item of manifest.pages ?? []) {
-    const id = pageIds.get(item.path)
-    if (!id) continue
-    const page = await prisma.page.findUniqueOrThrow({ where: { id } })
-    if (page.type !== 'markdown') continue
-    const next = remap(page.content)
-    if (next !== page.content) {
-      await prisma.page.update({ where: { id }, data: { content: next } })
-    }
-  }
-
-  return space.id
 }
 
 export async function exportBackup(): Promise<string | null> {
   const destRoot = await pickDirectory('Export Paper backup')
   if (!destRoot) return null
-  const prisma = getPrisma()
-  const spaces = await prisma.space.findMany({
+  return exportBackupTo(destRoot)
+}
+
+/** Writes every space to `paper-backup.json` in `destRoot`. Secret values are never written. */
+export async function exportBackupTo(destRoot: string): Promise<string> {
+  const spaces = await getPrisma().space.findMany({
     include: {
       secrets: true,
       folders: true,
@@ -231,6 +271,8 @@ export async function exportBackup(): Promise<string | null> {
     },
     orderBy: { createdAt: 'asc' }
   })
+  // Runs stored by Paper 0.1.8 and older were not redacted; mask every space's secrets.
+  const secrets = allSecretValues(spaces)
   const backup: Backup = {
     version: 1,
     exportedAt: new Date().toISOString(),
@@ -269,15 +311,18 @@ export async function exportBackup(): Promise<string | null> {
           description: version.description,
           createdAt: version.createdAt.toISOString()
         })),
-        runs: page.runs.map((run) => ({
-          language: run.language,
-          source: run.source,
-          logs: run.logs,
-          result: run.result,
-          error: run.error,
-          inputs: run.inputs,
-          createdAt: run.createdAt.toISOString()
-        }))
+        runs: page.runs.map((stored) => {
+          const run = redactStoredRun(stored, secrets)
+          return {
+            language: run.language,
+            source: run.source,
+            logs: run.logs,
+            result: run.result,
+            error: run.error,
+            inputs: run.inputs,
+            createdAt: run.createdAt.toISOString()
+          }
+        })
       }))
     }))
   }
@@ -288,20 +333,24 @@ export async function exportBackup(): Promise<string | null> {
 
 export async function importBackup(): Promise<number | null> {
   const parent = BrowserWindow.getFocusedWindow()
+  const options = {
+    title: 'Import Paper backup',
+    properties: ['openFile' as const],
+    filters: [{ name: 'Paper backup', extensions: ['json'] }]
+  }
   const picked = parent
-    ? await dialog.showOpenDialog(parent, {
-        title: 'Import Paper backup',
-        properties: ['openFile'],
-        filters: [{ name: 'Paper backup', extensions: ['json'] }]
-      })
-    : await dialog.showOpenDialog({
-        title: 'Import Paper backup',
-        properties: ['openFile'],
-        filters: [{ name: 'Paper backup', extensions: ['json'] }]
-      })
+    ? await dialog.showOpenDialog(parent, options)
+    : await dialog.showOpenDialog(options)
   const filePath = picked.filePaths[0]
   if (picked.canceled || !filePath) return null
-  const raw = await readFile(filePath, 'utf8')
+  return importBackupFrom(filePath)
+}
+
+type BackupPage = Backup['spaces'][number]['pages'][number]
+
+/** Restores every space in a backup file as new spaces, all or nothing. Returns how many. */
+export async function importBackupFrom(filePath: string): Promise<number> {
+  const raw = await readTextFile(filePath, MAX_IMPORT_BYTES)
   let json: unknown
   try {
     json = JSON.parse(raw)
@@ -311,10 +360,12 @@ export async function importBackup(): Promise<number | null> {
   const warnings: string[] = []
   const backup = parseBackup(json, warnings)
   for (const warning of warnings) console.warn(`[import backup] ${warning}`)
-  let count = 0
-  // One transaction: a backup is imported completely or not at all.
-  await getPrisma().$transaction(
+
+  return withTransaction(
     async (tx) => {
+      // One map for the whole backup, so links across spaces follow their pages.
+      const pageIds = new Map<string, string>()
+      const created: Array<{ id: string; page: BackupPage }> = []
       for (const item of backup.spaces) {
         const space = await tx.space.create({
           data: {
@@ -325,21 +376,15 @@ export async function importBackup(): Promise<number | null> {
             secretsExposed: false
           }
         })
-        count += 1
         const folderIds = new Map<string, string>()
-        const folders = [...(item.folders ?? [])].sort((a, b) => {
-          const ad = a.parentId ? 1 : 0
-          const bd = b.parentId ? 1 : 0
-          return ad - bd
-        })
-        let remaining = [...folders]
+        let remaining = [...item.folders]
         while (remaining.length > 0) {
           const next = remaining.filter(
             (folder) => !folder.parentId || folderIds.has(folder.parentId)
           )
           if (next.length === 0) break
           for (const folder of next) {
-            const created = await tx.folder.create({
+            const row = await tx.folder.create({
               data: {
                 name: folder.name,
                 icon: folder.icon,
@@ -349,71 +394,79 @@ export async function importBackup(): Promise<number | null> {
                 parentId: folder.parentId ? (folderIds.get(folder.parentId) ?? null) : null
               }
             })
-            folderIds.set(folder.id, created.id)
+            folderIds.set(folder.id, row.id)
           }
           remaining = remaining.filter((folder) => !folderIds.has(folder.id))
         }
-        const pageIds = new Map<string, string>()
-        for (const page of item.pages ?? []) {
-          const created = await tx.page.create({
+        for (const page of item.pages) {
+          const row = await tx.page.create({
             data: {
               title: page.title,
               type: page.type,
               content: page.content,
-              description: page.description ?? '',
+              description: page.description,
               icon: page.icon,
               iconColor: page.iconColor,
               sortOrder: page.sortOrder,
-              archived: Boolean(page.archived),
+              archived: page.archived,
               deletedAt: page.deletedAt ? new Date(page.deletedAt) : null,
-              locked: Boolean(page.locked),
-              spellcheck: page.spellcheck !== false,
+              locked: page.locked,
+              spellcheck: page.spellcheck,
               spaceId: space.id,
               folderId: page.folderId ? (folderIds.get(page.folderId) ?? null) : null
             }
           })
-          pageIds.set(page.id, created.id)
-          for (const version of page.versions ?? []) {
-            await tx.pageVersion.create({
-              data: {
-                pageId: created.id,
-                title: version.title,
-                content: version.content,
-                description: version.description,
-                createdAt: new Date(version.createdAt)
-              }
-            })
-          }
-          for (const run of page.runs ?? []) {
-            await tx.runRecord.create({
-              data: {
-                pageId: created.id,
-                language: run.language,
-                source: run.source,
-                logs: run.logs,
-                result: run.result,
-                error: run.error,
-                inputs: run.inputs ?? '{}',
-                createdAt: new Date(run.createdAt)
-              }
-            })
-          }
-        }
-        for (const page of item.pages ?? []) {
-          const id = pageIds.get(page.id)
-          if (!id || page.type !== 'markdown') continue
-          let next = page.content
-          for (const [oldId, mapped] of pageIds) {
-            if (mapped === oldId) continue
-            next = next.split(oldId).join(mapped)
-          }
-          if (next !== page.content) {
-            await tx.page.update({ where: { id }, data: { content: next } })
-          }
+          pageIds.set(page.id, row.id)
+          created.push({ id: row.id, page })
         }
       }
+
+      const now = new Date()
+      for (const { id, page } of created) {
+        const markdown = page.type === 'markdown'
+        const content = markdown ? remapPageIds(page.content, pageIds) : page.content
+        const description = remapPageIds(page.description, pageIds)
+        if (content !== page.content || description !== page.description) {
+          await tx.page.update({ where: { id }, data: { content, description } })
+        }
+        const versions = page.versions.map((version, index) => ({
+          ...version,
+          id: String(index),
+          createdAt: new Date(version.createdAt)
+        }))
+        const dropped = new Set(versionsToPrune(versions, now))
+        for (const version of versions) {
+          if (dropped.has(version.id)) continue
+          await tx.pageVersion.create({
+            data: {
+              pageId: id,
+              title: version.title,
+              content: markdown ? remapPageIds(version.content, pageIds) : version.content,
+              description: remapPageIds(version.description, pageIds),
+              createdAt: version.createdAt
+            }
+          })
+        }
+        const runs = [...page.runs]
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+          .slice(0, KEEP_RUNS)
+        for (const run of runs) {
+          await tx.runRecord.create({
+            data: {
+              pageId: id,
+              language: run.language,
+              source: run.source,
+              logs: run.logs,
+              result: run.result,
+              error: run.error,
+              inputs: run.inputs,
+              createdAt: new Date(run.createdAt)
+            }
+          })
+        }
+      }
+      return backup.spaces.length
     },
-    { timeout: 120_000 }
+    { timeout: IMPORT_TIMEOUT_MS }
   )
-  return count
 }

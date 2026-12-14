@@ -2,7 +2,14 @@ import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { isInside, resolveInside } from './safe-path'
+import {
+  assertInside,
+  isInside,
+  isMissingFile,
+  readTextFile,
+  resolveInside,
+  safeSegment
+} from './safe-path'
 
 let root = ''
 let outside = ''
@@ -40,5 +47,54 @@ describe('resolveInside', () => {
 
   it('rejects a symlink that leaves the folder', async () => {
     await expect(resolveInside(root, 'link.md')).rejects.toThrow(/outside/)
+  })
+})
+
+describe('safeSegment', () => {
+  it('replaces separators and characters Windows rejects', () => {
+    expect(safeSegment('sales: 2026')).toBe('sales- 2026')
+    expect(safeSegment('a/b\\c')).toBe('a-b-c')
+    expect(safeSegment('  ')).toBe('Untitled')
+  })
+
+  it('never yields a name that walks out of the folder', () => {
+    expect(safeSegment('..')).toBe('_')
+    expect(safeSegment('.')).toBe('_')
+    expect(safeSegment(' ... ')).toBe('_')
+    expect(safeSegment('../..')).toBe('..-_')
+  })
+
+  it('drops trailing dots and device names Windows cannot write', () => {
+    expect(safeSegment('Notes.')).toBe('Notes_')
+    expect(safeSegment('v2...')).toBe('v2_')
+    expect(safeSegment('CON')).toBe('_CON')
+    expect(safeSegment('nul.txt')).toBe('_nul.txt')
+    expect(safeSegment('Console')).toBe('Console')
+  })
+})
+
+describe('assertInside', () => {
+  it('accepts only paths strictly below the root', () => {
+    expect(() => assertInside('/a/b', '/a/b/c')).not.toThrow()
+    expect(() => assertInside('/a/b', '/a/b')).toThrow(/outside/)
+    expect(() => assertInside('/a/b', '/a/b/../c')).toThrow(/outside/)
+    expect(() => assertInside('/a/b', '/a')).toThrow(/outside/)
+  })
+})
+
+describe('readTextFile', () => {
+  it('reads a file under the limit and refuses a larger one before reading it', async () => {
+    const file = join(root, 'Notes', 'a.md')
+    await expect(readTextFile(file, 10)).resolves.toBe('a')
+    await writeFile(join(root, 'big.csv'), 'x'.repeat(3 * 1024 * 1024))
+    await expect(readTextFile(join(root, 'big.csv'), 1024 * 1024)).rejects.toThrow(
+      '"big.csv" is too large (3 MB). Paper opens files up to 1 MB.'
+    )
+  })
+
+  it('reports a missing file as missing', async () => {
+    const error = await readTextFile(join(root, 'nope.md'), 10).catch((cause: unknown) => cause)
+    expect(isMissingFile(error)).toBe(true)
+    await expect(readTextFile(join(root, 'Notes'), 10)).rejects.toThrow(/not a file/)
   })
 })

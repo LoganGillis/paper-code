@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import Database from 'better-sqlite3'
+import { DB_FLAGS } from './db-flags'
 
 /** Adapter strips a single `file:` prefix and opens the rest as a filesystem path. */
 export function sqliteFileUrl(databasePath: string): string {
@@ -235,6 +236,11 @@ export function applySqlMigrations(
     const applied = new Set(
       (db.prepare('SELECT id FROM _migrations').all() as { id: string }[]).map((row) => row.id)
     )
+    // Any earlier launch already offered the sample space, so an older database never seeds again.
+    if (applied.size > 0) {
+      const version = Number(db.pragma('user_version', { simple: true }))
+      if (!(version & DB_FLAGS.seeded)) db.pragma(`user_version = ${version | DB_FLAGS.seeded}`)
+    }
 
     // 0.1.3 recorded Prisma files as applied while skipping `-- CreateTable` / `-- AlterTable` bodies.
     // `legacyRepair` is true only when such a database was found and is being repaired.

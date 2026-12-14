@@ -6,7 +6,10 @@ import { app } from 'electron'
 import { is } from '@electron-toolkit/utils'
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3'
 import { PrismaClient } from '../generated/prisma/client'
+import { lockDatabase, type LockedDatabase, type Tx } from './db-lock'
 import { applySqlMigrations, sqliteFileUrl } from './migrate'
+
+export type { Tx }
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -52,7 +55,7 @@ function resolveSqliteNativeBinding(): string {
   throw new Error(`SQLite native addon missing (tried ${candidates.join(', ') || 'nothing'})`)
 }
 
-let prisma: PrismaClient | null = null
+let database: LockedDatabase | null = null
 
 export function getDatabasePath(): string {
   if (is.dev) {
@@ -69,8 +72,8 @@ function migrationDirs(): string[] {
   return [join(process.resourcesPath, 'prisma', 'migrations'), bundled]
 }
 
-export function getPrisma(): PrismaClient {
-  if (prisma) return prisma
+function openDatabase(): LockedDatabase {
+  if (database) return database
 
   const databasePath = getDatabasePath()
   const nativeBinding = resolveSqliteNativeBinding()
@@ -80,6 +83,22 @@ export function getPrisma(): PrismaClient {
     url: sqliteFileUrl(databasePath),
     nativeBinding
   })
-  prisma = new PrismaClient({ adapter })
-  return prisma
+  database = lockDatabase(new PrismaClient({ adapter }))
+  return database
+}
+
+/** Every query waits while a transaction from {@link withTransaction} is open. */
+export function getPrisma(): PrismaClient {
+  return openDatabase().client
+}
+
+/**
+ * Runs `fn` in one transaction while holding the database lock. Use this, never
+ * `$transaction`, and never nest it or await a script run or dialog inside it.
+ */
+export function withTransaction<T>(
+  fn: (tx: Tx) => Promise<T>,
+  options?: { timeout?: number }
+): Promise<T> {
+  return openDatabase().transaction(fn, options)
 }
