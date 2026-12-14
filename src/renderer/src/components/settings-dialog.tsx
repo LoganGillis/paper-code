@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
+import { errorText, showError } from '@/lib/notify'
 import { api } from '@/lib/rpc'
 import { useWorkspace } from '@/lib/workspace'
 
@@ -32,7 +33,11 @@ export function SettingsDialog({
 
   useEffect(() => {
     if (!open) return
-    void api.app.getUpdateStatus().then(setUpdate)
+    // No status just leaves the version line as it is.
+    void api.app
+      .getUpdateStatus()
+      .then(setUpdate)
+      .catch(() => undefined)
     const off = window.api?.onUpdateStatus?.((status) => setUpdate(status))
     return () => off?.()
   }, [open])
@@ -107,7 +112,14 @@ export function SettingsDialog({
           </h3>
           <p className="mb-3 text-sm text-muted-foreground">{updateHint}</p>
           {update?.state === 'ready' ? (
-            <Button type="button" onClick={() => void api.app.quitAndInstall()}>
+            <Button
+              type="button"
+              onClick={() => {
+                api.app
+                  .quitAndInstall()
+                  .catch((cause) => showError(errorText(cause, 'Could not restart to update')))
+              }}
+            >
               Restart to update
             </Button>
           ) : (
@@ -115,7 +127,12 @@ export function SettingsDialog({
               type="button"
               variant="secondary"
               disabled={update?.state === 'checking' || update?.state === 'downloading'}
-              onClick={() => void api.app.checkForUpdates().then(setUpdate)}
+              onClick={() => {
+                api.app
+                  .checkForUpdates()
+                  .then(setUpdate)
+                  .catch((cause) => showError(errorText(cause, 'Could not check for updates')))
+              }}
             >
               Check for updates
             </Button>

@@ -4,7 +4,15 @@ import { ICON_ACCENT } from '@shared/icons'
 import { displayTitle } from '@shared/titles'
 import { IconBadge } from '@/components/icon-picker'
 import { TypeBadge } from '@/components/type-badge'
-import { dailyTitle, formatClock, sameDay, weekDays, weekdayName, weekdayShort } from '@/lib/desk'
+import {
+  capturePage,
+  dailyTitle,
+  formatClock,
+  sameDay,
+  weekDays,
+  weekdayName,
+  weekdayShort
+} from '@/lib/desk'
 import { collectPages } from '@/lib/pages'
 import { cn } from '@/lib/utils'
 import { wantsNewTab } from '@/lib/platform'
@@ -31,15 +39,13 @@ export function DeskBlotter({ active = true }: { active?: boolean }): React.JSX.
 
   async function onCapture(event: React.FormEvent): Promise<void> {
     event.preventDefault()
-    const title = draft.trim()
-    if (!title || saving || !host) return
+    if (!draft.trim() || saving || !host) return
+    const { title, content } = capturePage(draft)
     setSaving(true)
-    try {
-      setDraft('')
-      await createPage(host.id, 'markdown', title)
-    } finally {
-      setSaving(false)
-    }
+    // The line stays until the page exists, so a failure keeps what was written.
+    const created = await createPage(host.id, 'markdown', title, content)
+    setSaving(false)
+    if (created) setDraft('')
   }
 
   return (

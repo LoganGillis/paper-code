@@ -44,12 +44,23 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { api } from '@/lib/rpc'
+import { errorText, showError } from '@/lib/notify'
+import { dragFromSpace, readTreeDrop, writeTreeDrag } from '@/lib/tree-drag'
 import { wantsNewTab } from '@/lib/platform'
 import { useWorkspace } from '@/lib/workspace'
 import { EmptyState } from '@/components/empty-state'
 
-async function copyText(value: string): Promise<void> {
-  await navigator.clipboard.writeText(value)
+function copyText(value: string): void {
+  navigator.clipboard
+    .writeText(value)
+    .catch((cause) => showError(errorText(cause, 'Could not copy to the clipboard')))
+}
+
+function copyPage(id: string): void {
+  void api.pages
+    .get({ id })
+    .then((full) => copyText(full.content))
+    .catch((cause) => showError(errorText(cause, 'Could not copy the page')))
 }
 
 function PageRow({
@@ -97,10 +108,7 @@ function PageRow({
           draggable={!page.locked}
           title={page.locked ? lockHint('move') : undefined}
           onDragStart={(event) => {
-            event.dataTransfer.setData(
-              'application/x-paper',
-              JSON.stringify({ kind: 'page', id: page.id, spaceId })
-            )
+            writeTreeDrag(event.dataTransfer, { kind: 'page', id: page.id, spaceId })
             event.dataTransfer.effectAllowed = 'move'
             const ghost = event.currentTarget.cloneNode(true) as HTMLElement
             ghost.style.position = 'absolute'
@@ -118,6 +126,8 @@ function PageRow({
             setDropEdge(null)
           }}
           onDragOver={(event) => {
+            // Pages and folders stay in their space; leaving this unhandled refuses the drop.
+            if (!dragFromSpace(event.dataTransfer, spaceId)) return
             event.preventDefault()
             event.dataTransfer.dropEffect = 'move'
             const rect = event.currentTarget.getBoundingClientRect()
@@ -129,20 +139,13 @@ function PageRow({
             event.stopPropagation()
             const edge = dropEdge
             setDropEdge(null)
-            try {
-              const payload = JSON.parse(event.dataTransfer.getData('application/x-paper')) as {
-                kind: string
-                id: string
-              }
-              if (payload.kind === 'page' && payload.id !== page.id) {
-                void movePage({
-                  id: payload.id,
-                  folderId: page.folderId,
-                  beforeId: edge === 'after' ? null : page.id
-                })
-              }
-            } catch {
-              // ignore
+            const payload = readTreeDrop(event.dataTransfer, spaceId)
+            if (payload?.kind === 'page' && payload.id !== page.id) {
+              void movePage({
+                id: payload.id,
+                folderId: page.folderId,
+                beforeId: edge === 'after' ? null : page.id
+              })
             }
           }}
           className={cn(
@@ -202,9 +205,7 @@ function PageRow({
               <ItemMenu
                 className="opacity-100"
                 onDuplicate={() => void duplicatePage(page.id)}
-                onCopy={() => {
-                  void api.pages.get({ id: page.id }).then((full) => copyText(full.content))
-                }}
+                onCopy={() => copyPage(page.id)}
                 onArchive={
                   page.archived || page.deletedAt ? undefined : () => void archivePage(page.id)
                 }
@@ -244,11 +245,7 @@ function PageRow({
           <CopyPlus className="size-3.5" />
           Duplicate
         </ContextMenuItem>
-        <ContextMenuItem
-          onSelect={() => {
-            void api.pages.get({ id: page.id }).then((full) => copyText(full.content))
-          }}
-        >
+        <ContextMenuItem onSelect={() => copyPage(page.id)}>
           <Copy className="size-3.5" />
           Copy
         </ContextMenuItem>
@@ -325,32 +322,23 @@ function FolderRow({
             draggable={!lockedInside}
             title={lockedInside ? lockHint('move') : undefined}
             onDragStart={(event) => {
-              event.dataTransfer.setData(
-                'application/x-paper',
-                JSON.stringify({ kind: 'folder', id: folder.id, spaceId })
-              )
+              writeTreeDrag(event.dataTransfer, { kind: 'folder', id: folder.id, spaceId })
               event.dataTransfer.effectAllowed = 'move'
             }}
             onDragOver={(event) => {
+              if (!dragFromSpace(event.dataTransfer, spaceId)) return
               event.preventDefault()
               event.dataTransfer.dropEffect = 'move'
             }}
             onDrop={(event) => {
               event.preventDefault()
               event.stopPropagation()
-              try {
-                const payload = JSON.parse(event.dataTransfer.getData('application/x-paper')) as {
-                  kind: string
-                  id: string
-                }
-                if (payload.kind === 'page') {
-                  void movePage({ id: payload.id, folderId: folder.id, beforeId: null })
-                }
-                if (payload.kind === 'folder' && payload.id !== folder.id) {
-                  void moveFolder({ id: payload.id, parentId: folder.id, beforeId: null })
-                }
-              } catch {
-                // ignore
+              const payload = readTreeDrop(event.dataTransfer, spaceId)
+              if (payload?.kind === 'page') {
+                void movePage({ id: payload.id, folderId: folder.id, beforeId: null })
+              }
+              if (payload?.kind === 'folder' && payload.id !== folder.id) {
+                void moveFolder({ id: payload.id, parentId: folder.id, beforeId: null })
               }
             }}
             className={cn(
@@ -389,7 +377,7 @@ function FolderRow({
                 <ItemMenu
                   className="opacity-100"
                   onDuplicate={() => void duplicateFolder(folder.id)}
-                  onCopy={() => void copyText(folder.name)}
+                  onCopy={() => copyText(folder.name)}
                   onDelete={() => void removeFolder()}
                   deleteHint={lockedInside ? lockHint('delete') : undefined}
                 />
@@ -420,7 +408,7 @@ function FolderRow({
             <CopyPlus className="size-3.5" />
             Duplicate
           </ContextMenuItem>
-          <ContextMenuItem onSelect={() => void copyText(folder.name)}>
+          <ContextMenuItem onSelect={() => copyText(folder.name)}>
             <Copy className="size-3.5" />
             Copy
           </ContextMenuItem>
@@ -602,7 +590,7 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
             <ItemMenu
               onSecrets={() => setSecretsOpen(true)}
               onDuplicate={() => void duplicateSpace(tree.space.id)}
-              onCopy={() => void copyText(tree.space.name)}
+              onCopy={() => copyText(tree.space.name)}
               onDelete={() => void removeSpace()}
               deleteLabel={DELETE_SPACE_LABEL}
             />
@@ -630,7 +618,7 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
             <CopyPlus className="size-3.5" />
             Duplicate
           </ContextMenuItem>
-          <ContextMenuItem onSelect={() => void copyText(tree.space.name)}>
+          <ContextMenuItem onSelect={() => copyText(tree.space.name)}>
             <Copy className="size-3.5" />
             Copy
           </ContextMenuItem>
@@ -653,24 +641,18 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
         <div
           className="overflow-hidden"
           onDragOver={(event) => {
+            if (!dragFromSpace(event.dataTransfer, tree.space.id)) return
             event.preventDefault()
             event.dataTransfer.dropEffect = 'move'
           }}
           onDrop={(event) => {
             event.preventDefault()
-            try {
-              const payload = JSON.parse(event.dataTransfer.getData('application/x-paper')) as {
-                kind: string
-                id: string
-              }
-              if (payload.kind === 'page') {
-                void movePage({ id: payload.id, folderId: null, beforeId: null })
-              }
-              if (payload.kind === 'folder') {
-                void moveFolder({ id: payload.id, parentId: null, beforeId: null })
-              }
-            } catch {
-              // ignore
+            const payload = readTreeDrop(event.dataTransfer, tree.space.id)
+            if (payload?.kind === 'page') {
+              void movePage({ id: payload.id, folderId: null, beforeId: null })
+            }
+            if (payload?.kind === 'folder') {
+              void moveFolder({ id: payload.id, parentId: null, beforeId: null })
             }
           }}
         >

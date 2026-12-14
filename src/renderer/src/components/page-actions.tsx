@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import type { Page, PageVersion, RunRecord } from '@shared/api'
 import { api } from '@/lib/rpc'
+import { errorText, showError } from '@/lib/notify'
 import { isGuidePageId } from '@/lib/guide'
 import { isBlockPageId } from '@/lib/run-block'
 import { Button } from '@/components/ui/button'
@@ -36,15 +37,15 @@ import { EmptyState } from '@/components/empty-state'
 import { LockHint } from '@/components/lock-hint'
 import { lockHint } from '@shared/locks'
 
-export function PageActions({ page }: { page: Page }): React.JSX.Element | null {
-  const {
-    duplicatePage,
-    archivePage,
-    unarchivePage,
-    deletePage,
-    updatePageFlags,
-    restorePageVersion
-  } = useWorkspace()
+export function PageActions({
+  page,
+  onRestoreVersion
+}: {
+  page: Page
+  /** Restores a version through the pane, so its editors show it; true once restored. */
+  onRestoreVersion: (versionId: string) => Promise<boolean>
+}): React.JSX.Element | null {
+  const { duplicatePage, archivePage, unarchivePage, deletePage, updatePageFlags } = useWorkspace()
   const [historyOpen, setHistoryOpen] = useState(false)
   const [runsOpen, setRunsOpen] = useState(false)
   const [versions, setVersions] = useState<PageVersion[]>([])
@@ -55,15 +56,21 @@ export function PageActions({ page }: { page: Page }): React.JSX.Element | null 
 
   useEffect(() => {
     if (!historyOpen) return
-    void api.pages.listVersions({ id: page.id }).then(setVersions)
+    void api.pages
+      .listVersions({ id: page.id })
+      .then(setVersions)
+      .catch((cause) => showError(errorText(cause, 'Could not load the versions')))
   }, [historyOpen, page.id])
 
   useEffect(() => {
     if (!runsOpen) return
-    void api.pages.listRuns({ id: page.id }).then((next) => {
-      setRuns(next)
-      setSelectedRunId(next[0]?.id ?? null)
-    })
+    void api.pages
+      .listRuns({ id: page.id })
+      .then((next) => {
+        setRuns(next)
+        setSelectedRunId(next[0]?.id ?? null)
+      })
+      .catch((cause) => showError(errorText(cause, 'Could not load the runs')))
   }, [runsOpen, page.id])
 
   if (lockedPage) return null
@@ -81,7 +88,13 @@ export function PageActions({ page }: { page: Page }): React.JSX.Element | null 
             <CopyPlus className="size-3.5" />
             Duplicate
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => void navigator.clipboard.writeText(page.content)}>
+          <DropdownMenuItem
+            onSelect={() => {
+              navigator.clipboard
+                .writeText(page.content)
+                .catch((cause) => showError(errorText(cause, 'Could not copy the page')))
+            }}
+          >
             <Copy className="size-3.5" />
             Copy
           </DropdownMenuItem>
@@ -163,8 +176,8 @@ export function PageActions({ page }: { page: Page }): React.JSX.Element | null 
                     size="sm"
                     variant="secondary"
                     onClick={() => {
-                      void restorePageVersion(page.id, version.id).then(() => {
-                        setHistoryOpen(false)
+                      void onRestoreVersion(version.id).then((restored) => {
+                        if (restored) setHistoryOpen(false)
                       })
                     }}
                   >

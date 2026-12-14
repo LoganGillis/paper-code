@@ -46,6 +46,57 @@ describe('createDebouncer', () => {
   })
 })
 
+describe('createDebouncer flush and busy', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('is busy from the first edit until its save has finished', async () => {
+    let finish: () => void = () => undefined
+    const saver = createDebouncer(400)
+    expect(saver.busy()).toBe(false)
+    saver.run(() => new Promise<void>((resolve) => (finish = resolve)))
+    expect(saver.busy()).toBe(true)
+    const flushed = saver.flush()
+    expect(saver.busy()).toBe(true)
+    finish()
+    await flushed
+    expect(saver.busy()).toBe(false)
+  })
+
+  it('flush waits for a save already on its way', async () => {
+    let finish: () => void = () => undefined
+    const saver = createDebouncer(400)
+    saver.run(() => new Promise<void>((resolve) => (finish = resolve)))
+    vi.advanceTimersByTime(400)
+    let done = false
+    const flushed = saver.flush().then(() => (done = true))
+    await Promise.resolve()
+    expect(done).toBe(false)
+    finish()
+    await flushed
+    expect(done).toBe(true)
+  })
+
+  it('flush rejects when the save failed, and the timer does not throw', async () => {
+    const saver = createDebouncer(400)
+    saver.run(async () => {
+      throw new Error('disk full')
+    })
+    await expect(saver.flush()).rejects.toThrow('disk full')
+    expect(saver.busy()).toBe(false)
+    saver.run(async () => {
+      throw new Error('again')
+    })
+    vi.advanceTimersByTime(400)
+    await vi.runAllTimersAsync()
+    expect(saver.busy()).toBe(false)
+  })
+})
+
 describe('replaceDocSpec', () => {
   it('replaces the whole document, even with text the editor showed before', () => {
     const original = '{"a":1}'
