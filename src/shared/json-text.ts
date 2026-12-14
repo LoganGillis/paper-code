@@ -40,7 +40,12 @@ export function jsonCandidates(raw: string): string[] {
 }
 
 export type JsonWarningCode =
-  'trimmed' | 'unwrapped-string' | 'unsafe-integer' | 'negative-zero' | 'duplicate-key'
+  | 'trimmed'
+  | 'unwrapped-string'
+  | 'unsafe-integer'
+  | 'lossy-number'
+  | 'negative-zero'
+  | 'duplicate-key'
 
 export type JsonWarning = { code: JsonWarningCode; message: string }
 
@@ -52,7 +57,31 @@ export type FormattedJson = {
   warnings: JsonWarning[]
 }
 
-type ScanFindings = { unsafe: string[]; negativeZero: boolean; duplicates: string[] }
+type ScanFindings = {
+  unsafe: string[]
+  lossy: string[]
+  negativeZero: boolean
+  duplicates: string[]
+}
+
+/** A number literal as sign, significant digits, and exponent, so equal values compare equal. */
+function decimalKey(literal: string): string {
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(literal)
+  if (!match) return literal
+  const fraction = match[3] ?? ''
+  const digits = `${match[2]}${fraction}`.replace(/^0+/, '')
+  if (!digits) return '0'
+  const significant = digits.replace(/0+$/, '')
+  const exponent = Number(match[4] ?? 0) - fraction.length + (digits.length - significant.length)
+  return `${match[1]}${significant}e${exponent}`
+}
+
+/** True when formatting `literal` writes a number with exactly the same value. */
+function keepsValue(literal: string, value: number): boolean {
+  return Number.isFinite(value) && decimalKey(literal) === decimalKey(String(value))
+}
+
+const NUMBER = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y
 
 /** Walks valid JSON text and notes values that `JSON.parse` silently changes. */
 function scanJson(text: string, findings: ScanFindings): void {
@@ -107,14 +136,20 @@ function scanJson(text: string, findings: ScanFindings): void {
       readString()
       return
     }
-    const match = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(index))
+    NUMBER.lastIndex = index
+    const match = NUMBER.exec(text)
     if (match) {
       const literal = match[0]
       index += literal.length
       const number = Number(literal)
-      if (Object.is(number, -0)) findings.negativeZero = true
-      else if (/^-?\d+$/.test(literal) && !Number.isSafeInteger(number)) {
+      // Fifteen significant digits without an exponent always survive a double.
+      const short = literal.length <= 15 && !/[eE]/.test(literal)
+      if (!short && /^-?\d+$/.test(literal) && !Number.isSafeInteger(number)) {
         findings.unsafe.push(literal)
+      } else if (!short && !keepsValue(literal, number)) {
+        findings.lossy.push(literal)
+      } else if (Object.is(number, -0)) {
+        findings.negativeZero = true
       }
       return
     }
@@ -157,14 +192,19 @@ export function parseLooseJson(raw: string): unknown {
   return parseLoose(raw).value
 }
 
+function clip(literal: string): string {
+  return literal.length > 24 ? `${literal.slice(0, 23)}…` : literal
+}
+
 export function formatJsonValue(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`
 }
 
 /**
  * Pretty-prints loose JSON and reports anything the result does not keep exactly: text
- * trimmed around the JSON, a JSON string that was unwrapped, integers past 2^53, `-0`, and
- * duplicate keys. Throws when no part of the text is JSON.
+ * trimmed around the JSON, a JSON string that was unwrapped, integers past 2^53, numbers that
+ * overflow, underflow, or lose digits, `-0`, and duplicate keys. Throws when no part of the
+ * text is JSON.
  */
 export function formatJsonText(raw: string): FormattedJson {
   const { value, candidate, layers } = parseLoose(raw)
@@ -181,7 +221,7 @@ export function formatJsonText(raw: string): FormattedJson {
       message: 'The JSON was inside a string and was unwrapped.'
     })
   }
-  const findings: ScanFindings = { unsafe: [], negativeZero: false, duplicates: [] }
+  const findings: ScanFindings = { unsafe: [], lossy: [], negativeZero: false, duplicates: [] }
   for (const text of [candidate, ...layers]) {
     try {
       scanJson(text, findings)
@@ -194,6 +234,16 @@ export function formatJsonText(raw: string): FormattedJson {
     warnings.push({
       code: 'unsafe-integer',
       message: `Large numbers lose precision: ${sample}${findings.unsafe.length > 3 ? '…' : ''}.`
+    })
+  }
+  if (findings.lossy.length > 0) {
+    const sample = findings.lossy
+      .slice(0, 3)
+      .map((literal) => `${clip(literal)} becomes ${JSON.stringify(Number(literal))}`)
+      .join(', ')
+    warnings.push({
+      code: 'lossy-number',
+      message: `Numbers change when read: ${sample}${findings.lossy.length > 3 ? '…' : ''}.`
     })
   }
   if (findings.negativeZero) {
