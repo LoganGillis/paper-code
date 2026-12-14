@@ -37,14 +37,14 @@ test('docToMarkdown writes headings, lists, and paper blocks', () => {
   assert.match(markdown, /^## Hello$/m)
   assert.match(markdown, /^\*\*Body\*\*$/m)
   assert.match(markdown, /^- One$/m)
-  assert.match(markdown, /:::paper-run\{language=typescript id=guide-today\}/)
+  assert.match(markdown, /^:::paper-run\{language="typescript" id="guide-today"\}$/m)
   assert.match(markdown, /console\.log\(\$today\)/)
-  assert.match(markdown, /:::paper-csv\{pageId=page-orders\}/)
-  assert.match(markdown, /:::paper-chart\{pageId=page-orders kind=line x=date y=total\}/)
-  assert.match(markdown, /\[page\]\(paper:\/\/page-welcome\)/)
+  assert.match(markdown, /^:::paper-csv\{pageId="page-orders"\}$/m)
+  assert.match(markdown, /^:::paper-chart\{pageId="page-orders" kind="line" x="date" y="total"\}$/m)
+  assert.match(markdown, /^\[page\]\(paper:\/\/page\/page-welcome\)$/m)
 })
 
-test('markdownToDoc restores paper nodes and round-trips', () => {
+test('markdownToDoc reads older exports and round-trips', () => {
   const source = [
     '# Title',
     '',
@@ -69,10 +69,8 @@ test('markdownToDoc restores paper nodes and round-trips', () => {
     ''
   ].join('\n')
 
-  const parsed = JSON.parse(markdownToDoc(source)) as {
-    type: string
-    content: Array<{ type?: string; attrs?: Record<string, unknown> }>
-  }
+  type Node = { type?: string; attrs?: Record<string, unknown>; content?: Node[] }
+  const parsed = JSON.parse(markdownToDoc(source)) as { type: string; content: Node[] }
   const types = parsed.content.map((node) => node.type)
   assert.deepEqual(types, [
     'heading',
@@ -82,7 +80,10 @@ test('markdownToDoc restores paper nodes and round-trips', () => {
     'runnableCode',
     'csvEmbed',
     'chartEmbed',
-    'pageLink'
+    'paragraph'
+  ])
+  assert.deepEqual(parsed.content.at(-1)?.content, [
+    { type: 'pageLink', attrs: { pageId: 'page-1' } }
   ])
 
   const run = parsed.content.find((node) => node.type === 'runnableCode')
@@ -99,4 +100,28 @@ test('markdownToDoc restores paper nodes and round-trips', () => {
 
 test('docToMarkdown returns non-JSON content unchanged', () => {
   assert.equal(docToMarkdown('not json'), 'not json')
+})
+
+test('docToMarkdown labels page links with their titles', () => {
+  const markdown = docToMarkdown(
+    doc([
+      {
+        type: 'paragraph',
+        content: [
+          { type: 'text', text: 'See ' },
+          { type: 'pageLink', attrs: { pageId: 'p1' } }
+        ]
+      }
+    ]),
+    { pageTitle: () => 'Q3 [draft]' }
+  )
+  assert.equal(markdown, 'See [Q3 \\[draft\\]](paper://page/p1)\n')
+  const back = JSON.parse(markdownToDoc(markdown)) as { content: Array<{ content: unknown[] }> }
+  assert.deepEqual(back.content[0].content[1], { type: 'pageLink', attrs: { pageId: 'p1' } })
+})
+
+test('markdownToDoc never writes empty text nodes', () => {
+  for (const source of ['```\n```', ':::paper-run{language=javascript}\n\n:::', '# ', '> ', '- ']) {
+    assert.doesNotMatch(markdownToDoc(source), /"text":""/, source)
+  }
 })
