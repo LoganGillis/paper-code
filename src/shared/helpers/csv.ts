@@ -262,6 +262,22 @@ export function requirePage(
   throw new Error(options.missing)
 }
 
+export type PageLoadKind = 'csv' | 'json' | 'module'
+
+const MODULE_TYPES: readonly PageType[] = ['javascript', 'typescript', 'csv', 'json']
+
+/** How `$csv`, `$json`, and `import` / `require` each look a page up, and what a miss says. */
+export function pageLoadOptions(
+  kind: PageLoadKind,
+  spec: string
+): { types: readonly PageType[]; label: string; missing: string } {
+  if (kind === 'csv') return { types: ['csv'], label: 'CSV', missing: `Cannot find CSV "${spec}"` }
+  if (kind === 'json') {
+    return { types: ['json'], label: 'JSON', missing: `Cannot find JSON "${spec}"` }
+  }
+  return { types: MODULE_TYPES, label: 'importable', missing: `Cannot find module "${spec}"` }
+}
+
 export function tableFromPage(page: Page): $Table {
   if (page.type !== 'csv') {
     throw new Error(`"${page.title}" is not a CSV`)
