@@ -1,4 +1,6 @@
 import type { PrismaClient } from '../generated/prisma/client'
+import { DB_FLAGS, hasDbFlag, setDbFlag } from './db-flags'
+import { runTransaction, type Tx } from './db-lock'
 
 type DocNode = Record<string, unknown>
 
@@ -156,7 +158,7 @@ export const EXAMPLE_SOURCES = {
   products: PRODUCTS_CSV
 } as const
 
-export async function seedExamples(prisma: PrismaClient): Promise<void> {
+export async function seedExamples(prisma: Tx): Promise<void> {
   const space = await prisma.space.create({
     data: { name: 'Workshop', icon: 'BookOpen', iconColor: 'slate' }
   })
@@ -312,14 +314,20 @@ export function didSeedThisLaunch(): boolean {
   return seededThisLaunch
 }
 
+/**
+ * Creates the sample space on a new database, once. Deleting every space later does not bring it
+ * back: the database remembers that it was seeded.
+ */
 export async function seedIfEmpty(prisma: PrismaClient): Promise<boolean> {
-  if ((await prisma.space.count()) > 0) {
-    seededThisLaunch = false
-    return false
-  }
-  await seedExamples(prisma)
-  seededThisLaunch = true
-  return true
+  seededThisLaunch = false
+  if (await hasDbFlag(prisma, DB_FLAGS.seeded)) return false
+  seededThisLaunch = await runTransaction(prisma, async (tx) => {
+    const empty = (await tx.space.count()) === 0
+    if (empty) await seedExamples(tx)
+    await setDbFlag(tx, DB_FLAGS.seeded)
+    return empty
+  })
+  return seededThisLaunch
 }
 
 const BUILD_SHIM_RE =

@@ -1,11 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   assertEditable,
+  assertFolderInSpace,
   assertNotLocked,
   assertTypeChange,
   folderSubtree,
+  RECENT_VERSIONS,
+  shouldSnapshot,
   trashFolderTree,
-  uniqueTitle
+  uniqueTitle,
+  VERSION_GAP_MS,
+  versionsToList,
+  versionsToPrune
 } from './page-rules'
 
 const locked = {
@@ -147,5 +153,95 @@ describe('folder delete', () => {
     })
     expect(tx.page.updateMany).not.toHaveBeenCalled()
     expect(tx.folder.deleteMany).not.toHaveBeenCalled()
+  })
+})
+
+describe('assertFolderInSpace', () => {
+  it('accepts a folder in the same space and rejects any other', () => {
+    expect(() => assertFolderInSpace({ spaceId: 's' }, 's', 'page')).not.toThrow()
+    expect(() => assertFolderInSpace({ spaceId: 'other' }, 's', 'page')).toThrow(
+      'A page can only go into a folder in the same space.'
+    )
+    expect(() => assertFolderInSpace({ spaceId: 'other' }, 's', 'folder')).toThrow(
+      'A folder can only go into a folder in the same space.'
+    )
+    expect(() => assertFolderInSpace(null, 's', 'page')).toThrow(/no longer exists/)
+  })
+})
+
+describe('shouldSnapshot', () => {
+  const now = new Date('2026-06-01T12:00:00Z')
+  const page = { title: 'T', content: 'new', description: '' }
+  const last = (ageMs: number, content = 'old'): Parameters<typeof shouldSnapshot>[0] => ({
+    title: 'T',
+    content,
+    description: '',
+    createdAt: new Date(now.getTime() - ageMs)
+  })
+
+  it('waits the gap after the last version while typing, whatever changed', () => {
+    expect(shouldSnapshot(last(1_000), page, false, now)).toBe(false)
+    expect(shouldSnapshot(last(VERSION_GAP_MS - 1), page, false, now)).toBe(false)
+    expect(shouldSnapshot(last(VERSION_GAP_MS), page, false, now)).toBe(true)
+    expect(shouldSnapshot(null, page, false, now)).toBe(true)
+  })
+
+  it('saves at once when forced, but never twice the same text', () => {
+    expect(shouldSnapshot(last(1_000), page, true, now)).toBe(true)
+    expect(shouldSnapshot(last(1_000, 'new'), page, true, now)).toBe(false)
+    expect(shouldSnapshot(last(60_000, 'new'), page, false, now)).toBe(false)
+  })
+})
+
+describe('versionsToPrune', () => {
+  const now = new Date('2026-06-01T12:00:00Z')
+  const at = (ms: number, id = String(ms)): { id: string; createdAt: Date } => ({
+    id,
+    createdAt: new Date(now.getTime() - ms)
+  })
+
+  it('keeps the newest versions untouched', () => {
+    const versions = Array.from({ length: RECENT_VERSIONS }, (_, i) => at(i * 1000))
+    expect(versionsToPrune(versions, now)).toEqual([])
+  })
+
+  it('thins older versions to one an hour this week and one a day before', () => {
+    const recent = Array.from({ length: RECENT_VERSIONS }, (_, i) => at(i * 1000))
+    const hour = 60 * 60 * 1000
+    const day = 24 * hour
+    const older = [
+      at(10 * hour + 1, 'h10-newest'),
+      at(10 * hour + 2, 'h10-older'),
+      at(11 * hour + 1, 'h11'),
+      at(9 * day + 1, 'd9-newest'),
+      at(9 * day + 2 * hour, 'd9-older'),
+      at(10 * day + 1, 'd10')
+    ]
+    // Shuffled input: the order of the rows does not matter.
+    const drop = versionsToPrune([...older.reverse(), ...recent], now)
+    expect(drop.sort()).toEqual(['d9-older', 'h10-older'])
+  })
+
+  it('drops old versions in an hour the newest ones already cover', () => {
+    const recent = Array.from({ length: RECENT_VERSIONS }, (_, i) => at(i * 10, `r${i}`))
+    const drop = versionsToPrune([...recent, at(RECENT_VERSIONS * 10 + 5, 'same-hour')], now)
+    expect(drop).toEqual(['same-hour'])
+  })
+})
+
+describe('versionsToList', () => {
+  it('lists the newest versions, then one an hour and one a day, newest first', () => {
+    const now = new Date('2026-06-01T12:00:00Z')
+    const minute = 60 * 1000
+    const versions = Array.from({ length: 2000 }, (_, i) => ({
+      id: `v${i}`,
+      createdAt: new Date(now.getTime() - i * 10 * minute)
+    }))
+    const listed = versionsToList(versions, now)
+    expect(listed).toHaveLength(120)
+    expect(listed.slice(0, 50)).toEqual(versions.slice(0, 50).map((version) => version.id))
+    const ages = listed.map((id) => Number(id.slice(1)) * 10 * minute)
+    expect(Math.max(...ages)).toBeGreaterThan(3 * 24 * 60 * minute)
+    expect(versionsToList(versions.slice(0, 3), now)).toEqual(['v0', 'v1', 'v2'])
   })
 })

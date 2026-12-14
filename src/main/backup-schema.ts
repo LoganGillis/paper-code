@@ -77,6 +77,16 @@ function unknownTypeWarning(name: string, type: unknown): string {
   return `"${name}" has an unknown page type (${String(type)}) and was imported as Markdown.`
 }
 
+/** The first id that appears twice, if any. Links are remapped by id, so ids must be unique. */
+function repeatedId(ids: string[]): string | null {
+  const seen = new Set<string>()
+  for (const value of ids) {
+    if (seen.has(value)) return value
+    seen.add(value)
+  }
+  return null
+}
+
 /**
  * Checks a parsed backup file before anything is written. Missing cosmetic fields get defaults;
  * an unknown page type becomes Markdown (noted in `warnings`); a wrong shape or bad date rejects
@@ -85,6 +95,15 @@ function unknownTypeWarning(name: string, type: unknown): string {
 export function parseBackup(raw: unknown, warnings: string[] = []): Backup {
   const parsed = backupSchema.safeParse(raw)
   if (parsed.success) {
+    const spaces = parsed.data.spaces
+    const page = repeatedId(spaces.flatMap((item) => item.pages.map((row) => row.id)))
+    if (page) {
+      throw new Error(`Unsupported or damaged Paper backup: page id "${page}" appears twice.`)
+    }
+    const folder = repeatedId(spaces.flatMap((item) => item.folders.map((row) => row.id)))
+    if (folder) {
+      throw new Error(`Unsupported or damaged Paper backup: folder id "${folder}" appears twice.`)
+    }
     const input = raw as { spaces: Array<{ pages?: Array<{ type?: unknown }> }> }
     parsed.data.spaces.forEach((space, s) =>
       space.pages.forEach((page, p) => {
@@ -102,19 +121,27 @@ export function parseBackup(raw: unknown, warnings: string[] = []): Backup {
   throw new Error(`Unsupported or damaged Paper backup${where}: ${issue?.message ?? 'invalid'}.`)
 }
 
+/** Older exports have no names or order; import falls back to the file names. */
+const optionalName = z.string().trim().min(1).optional().catch(undefined)
+const optionalOrder = z.number().int().optional().catch(undefined)
+
 const manifestFolder = z.object({
   path: z.string().min(1),
+  name: optionalName,
   icon: z.enum(ICON_NAMES).catch('Folder'),
-  iconColor: color
+  iconColor: color,
+  sortOrder: optionalOrder
 })
 
 const manifestPage = z.object({
   id,
   path: z.string().trim().min(1),
+  title: optionalName,
   type: pageType,
   icon: z.enum(ICON_NAMES).catch('FileText'),
   iconColor: color,
-  description: z.string().catch('')
+  description: z.string().catch(''),
+  sortOrder: optionalOrder
 })
 
 export const manifestSchema = z.object({
@@ -145,6 +172,10 @@ export function parseManifest(raw: string, warnings: string[] = []): Manifest {
   }
   const parsed = manifestSchema.safeParse(json)
   if (parsed.success) {
+    const page = repeatedId(parsed.data.pages.map((row) => row.id))
+    if (page) {
+      throw new Error(`Unsupported or damaged Paper export: page id "${page}" appears twice.`)
+    }
     const input = json as { pages?: Array<{ type?: unknown }> }
     parsed.data.pages.forEach((page, index) => {
       const original = input.pages?.[index]?.type
