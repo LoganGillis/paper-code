@@ -1,4 +1,6 @@
 import type { RunResult } from './api'
+import { jsonErrorAt } from './json-text'
+import type { RunSave } from './run-limits'
 
 /**
  * Secrets shorter than this are left alone so they don't mask ordinary text. Redaction matches the
@@ -21,9 +23,12 @@ function quoted(mark: "'" | '"'): (text: string) => string {
       .join(`\\${mark}`)
 }
 
-const ESCAPES = [json, quoted("'"), quoted('"')]
+/** How a CSV cell writes a quote, so a secret saved into a CSV page is still found. */
+const csv = (text: string): string => text.split('"').join('""')
 
-/** The value as written, plus how JSON and `console.log` escape it, once or twice. */
+const ESCAPES = [json, quoted("'"), quoted('"'), csv]
+
+/** The value as written, plus how JSON, `console.log`, and CSV escape it, once or twice. */
 function forms(value: string): string[] {
   const once = ESCAPES.map((escape) => escape(value))
   const twice = once.flatMap((text) => ESCAPES.map((escape) => escape(text)))
@@ -83,4 +88,45 @@ export function redactSecrets<T>(value: T, secrets: Record<string, string>): T {
 /** Masks secret values in a run's logs, result, and error before it is stored or shown. */
 export function redactRunResult(result: RunResult, secrets: Record<string, string>): RunResult {
   return redactSecrets(result, secrets)
+}
+
+type Redactor = <T>(value: T) => T
+
+/** Parsed JSON with every secret masked; a number or keyword that holds one becomes text. */
+function maskJsonValue(value: unknown, redact: Redactor): unknown {
+  if (Array.isArray(value)) return value.map((item) => maskJsonValue(item, redact))
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value)) {
+      Object.defineProperty(out, redact(key), {
+        configurable: true,
+        enumerable: true,
+        writable: true,
+        value: maskJsonValue(item, redact)
+      })
+    }
+    return out
+  }
+  const text = typeof value === 'string' ? value : String(value)
+  const masked = redact(text)
+  return masked === text ? value : masked
+}
+
+/**
+ * Masks secrets in a page a script saves, title and content. A JSON page stays valid JSON: when
+ * masking the text would break it (a secret inside a number), the values are masked instead.
+ */
+export function redactSave(save: RunSave, redact: Redactor): RunSave {
+  const title = redact(save.title)
+  let content = redact(save.content)
+  if (save.type === 'json' && content !== save.content && jsonErrorAt(content) !== null) {
+    try {
+      const value = maskJsonValue(JSON.parse(save.content), redact)
+      content = redact(`${JSON.stringify(value, null, 2)}\n`)
+    } catch {
+      // The content was not JSON to begin with; the masked text stands.
+    }
+    if (jsonErrorAt(content) !== null) content = `${JSON.stringify(content)}\n`
+  }
+  return title === save.title && content === save.content ? save : { ...save, title, content }
 }

@@ -7,6 +7,16 @@ import { getDatabasePath, getPrisma, withTransaction, type Tx } from './db'
 import { didSeedThisLaunch } from './seed'
 import { checkForUpdates, getUpdateStatus, quitAndInstall } from './updates'
 import { executeSnippetAsync } from './run-pool'
+import {
+  NO_HOME,
+  checkedSaves,
+  failedRunSaves,
+  guideSaveLogs,
+  withSaves,
+  writeRunSaves,
+  type SaveHome
+} from './run-saves'
+import type { RunReply, RunSave } from '../shared/run-limits'
 import { redactRunResult } from '../shared/redact'
 import { exportBackup, exportSpace, importBackup, importSpace } from './transfer'
 import { isSecretEncryptionAvailable, sealSecret } from './secrets'
@@ -31,8 +41,10 @@ import type {
   PageType,
   PageVersion,
   RunRecord,
+  RunResult,
   Space,
-  SpaceTree
+  SpaceTree,
+  UnsavedPage
 } from '../shared/api'
 import { buildGuideDataPages, isGuideDataPageId, isGuidePageId } from '../shared/guide-data'
 import { PAGE_TYPE_IDS, PAGE_TYPES } from '../shared/page-types'
@@ -411,6 +423,36 @@ async function pruneRuns(tx: Tx, pageId: string): Promise<void> {
     stale.map((run) => run.id),
     (chunk) => tx.runRecord.deleteMany({ where: { id: { in: chunk } } })
   )
+}
+
+/**
+ * Writes the pages a run saved, in one transaction after the run, and adds what happened to the
+ * result. Nothing is written when the run failed or ran from the Guide (`home` of 'guide').
+ */
+async function saveRunPages(
+  result: RunResult,
+  pending: { saves: RunSave[]; unsaved: UnsavedPage[] },
+  home: SaveHome | 'guide' | null
+): Promise<RunResult> {
+  const { saves, unsaved } = pending
+  if (saves.length === 0) return withSaves(result, [], unsaved)
+  if (result.error !== undefined)
+    return withSaves(result, [], [...failedRunSaves(saves), ...unsaved])
+  if (home === 'guide') {
+    return withSaves({ ...result, logs: [...result.logs, ...guideSaveLogs(saves)] }, [], unsaved)
+  }
+  if (!home) {
+    return withSaves(
+      result,
+      [],
+      [
+        ...saves.map((save) => ({ title: save.title, type: save.type, reason: NO_HOME })),
+        ...unsaved
+      ]
+    )
+  }
+  const written = await withTransaction((tx) => writeRunSaves(tx, home, saves, snapshotPage))
+  return withSaves(result, written.saved, [...written.unsaved, ...unsaved])
 }
 
 /** Pages with a run in flight, so a second run of the same script is refused. */
@@ -1038,18 +1080,19 @@ export const procedures: AppApi = {
               updatedAt: new Date().toISOString()
             }
         const { bag: secrets, locked } = buildRunSecrets(spaces, data.spaceId)
-        const outcome = explainLockedSecrets(
-          redactRunResult(
-            await executeSnippetAsync(data.language, data.source, {
-              page: current,
-              pages: pagesForRun,
-              spaces: spaces.map((space) => ({ id: space.id, name: space.name })),
-              folders,
-              secrets
-            }),
-            secrets
-          ),
-          locked
+        const reply = await executeSnippetAsync(data.language, data.source, {
+          page: current,
+          pages: pagesForRun,
+          spaces: spaces.map((space) => ({ id: space.id, name: space.name })),
+          folders,
+          secrets
+        })
+        const result: RunReply = { ...reply }
+        delete result.saves
+        const outcome = await saveRunPages(
+          explainLockedSecrets(redactRunResult(result, secrets), locked),
+          checkedSaves(reply, secrets),
+          isGuidePageId(data.pageId) ? 'guide' : page ? current : null
         )
         if (page && isScript && page.content === data.source) {
           await withTransaction(async (tx) => {

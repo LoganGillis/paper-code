@@ -15,6 +15,8 @@ const result = spawnSync(
     'src/main/transfer.test.ts',
     'src/main/page-files.test.ts',
     'src/main/seed.test.ts'
+    'src/main/seed.test.ts',
+    'src/main/run-saves.test.ts'
   ],
   {
     stdio: 'inherit',

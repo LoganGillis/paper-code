@@ -1,7 +1,8 @@
-import { inspect } from 'node:util'
+// The renderer bundles this file, so it cannot import `node:util` for the symbol.
+const INSPECT = Symbol.for('nodejs.util.inspect.custom')
 
 export type DateUnit =
-  'year' | 'month' | 'week' | 'day' | 'hour' | 'minute' | 'second' | 'millisecond'
+  'year' | 'quarter' | 'month' | 'week' | 'day' | 'hour' | 'minute' | 'second' | 'millisecond'
 
 /** A unit as scripts may write it: singular or plural, any case. */
 export type DateUnitInput = DateUnit | `${DateUnit}s` | 'isoWeek'
@@ -63,6 +64,7 @@ const MONTH_SHORT = [
 
 const UNITS: Record<string, DateUnit> = {
   year: 'year',
+  quarter: 'quarter',
   month: 'month',
   week: 'week',
   isoweek: 'week',
@@ -220,12 +222,35 @@ function fieldText(fields: unknown[]): string {
   return fields.map((field) => String(field)).join(', ')
 }
 
+/** A local calendar day as a UTC time, so days are always 24 hours apart. */
+function wallDay(date: Date): number {
+  const day = new Date(0)
+  day.setUTCFullYear(date.getFullYear(), date.getMonth(), date.getDate())
+  return day.getTime()
+}
+
 /** The date's fields as if they were UTC, so every calendar day is 24 hours long. */
 function wallTime(date: $Date): number {
   const day = new Date(0)
   day.setUTCFullYear(date.year, date.month - 1, date.day)
   const seconds = (date.hour * 60 + date.minute) * 60 + date.second
   return day.getTime() + seconds * 1000 + date.millisecond
+}
+
+const DAY_MS = 86_400_000
+
+/** Monday to Friday. */
+function isBusinessDay(weekday: number): boolean {
+  return weekday !== 0 && weekday !== 6
+}
+
+function plural(count: number, unit: string): string {
+  return `${count} ${unit}${count === 1 ? '' : 's'}`
+}
+
+/** `in 3 days` or `3 days ago`. */
+function relative(count: number, unit: string, future: boolean): string {
+  return future ? `in ${plural(count, unit)}` : `${plural(count, unit)} ago`
 }
 
 /** Whole months from `from` to a later `to`, matching addMonths' day clamping. */
@@ -300,6 +325,37 @@ export class $Date {
     return !this.isWeekend
   }
 
+  /** 1 to 4. */
+  get quarter(): number {
+    return Math.floor((this.month - 1) / 3) + 1
+  }
+
+  /** The ISO week number, 1 to 53. Week 1 is the week with the year's first Thursday. */
+  get isoWeek(): number {
+    const thursday = startOfIsoWeek(this.#value)
+    thursday.setDate(thursday.getDate() + 3)
+    const first = local(thursday.getFullYear(), 0, 1)
+    const days = Math.round((wallDay(thursday) - wallDay(first)) / DAY_MS)
+    return Math.floor(days / 7) + 1
+  }
+
+  /** The year the ISO week belongs to, which differs from `year` around New Year. */
+  get isoWeekYear(): number {
+    const thursday = startOfIsoWeek(this.#value)
+    thursday.setDate(thursday.getDate() + 3)
+    return thursday.getFullYear()
+  }
+
+  /** 1 for January 1. */
+  get dayOfYear(): number {
+    const first = local(this.year, 0, 1)
+    return Math.round((wallDay(this.#value) - wallDay(first)) / DAY_MS) + 1
+  }
+
+  get daysInMonth(): number {
+    return lastDayOfMonth(this.year, this.month)
+  }
+
   addDays(amount: number): $Date {
     const next = copy(this.#value)
     next.setDate(next.getDate() + amount)
@@ -369,6 +425,7 @@ export class $Date {
   add(amount: number, unit: DateUnitInput): $Date {
     const key = toUnit(unit)
     if (key === 'year') return this.addYears(amount)
+    if (key === 'quarter') return this.addMonths(amount * 3)
     if (key === 'month') return this.addMonths(amount)
     if (key === 'week') return this.addWeeks(amount)
     if (key === 'day') return this.addDays(amount)
@@ -391,6 +448,7 @@ export class $Date {
     const month = value.getMonth()
     const day = value.getDate()
     if (key === 'year') return new $Date(local(year, 0, 1), 'date')
+    if (key === 'quarter') return new $Date(local(year, month - (month % 3), 1), 'date')
     if (key === 'month') return new $Date(local(year, month, 1), 'date')
     if (key === 'week') return new $Date(startOfIsoWeek(value), 'date')
     if (key === 'day') return new $Date(startOfLocalDay(value), this.#kind)
@@ -411,6 +469,9 @@ export class $Date {
     const key = toUnit(unit)
     const { year, month, day, hour, minute, second } = this
     if (key === 'year') return new $Date(local(year, 11, 31, 23, 59, 59, 999), 'time')
+    if (key === 'quarter') {
+      return new $Date(local(year, this.quarter * 3, 0, 23, 59, 59, 999), 'time')
+    }
     if (key === 'month') return new $Date(local(year, month, 0, 23, 59, 59, 999), 'time')
     if (key === 'week') return this.startOf('week').addDays(6).endOf('day')
     if (key === 'day') return new $Date(local(year, month - 1, day, 23, 59, 59, 999), 'time')
@@ -446,6 +507,14 @@ export class $Date {
 
   endOfMonth(): $Date {
     return new $Date(local(this.year, this.month, 0), 'date')
+  }
+
+  startOfQuarter(): $Date {
+    return this.startOf('quarter')
+  }
+
+  endOfQuarter(): $Date {
+    return new $Date(local(this.year, this.quarter * 3, 0), 'date')
   }
 
   startOfYear(): $Date {
@@ -495,6 +564,7 @@ export class $Date {
           : 'millisecond'
         : toUnit(unit)
     if (key === 'year') return this.year === other.year
+    if (key === 'quarter') return this.year === other.year && this.quarter === other.quarter
     if (key === 'month') return this.year === other.year && this.month === other.month
     if (key === 'week') return this.startOf('week').isSame(other.startOf('week'), 'day')
     if (key === 'day') {
@@ -541,16 +611,72 @@ export class $Date {
   diff(other: $Date | Date, unit: DateUnitInput = 'day'): number {
     const key = toUnit(unit)
     const that = other instanceof Date ? $Date.from(other, 'time') : other
-    if (key === 'year' || key === 'month') {
+    if (key === 'year' || key === 'quarter' || key === 'month') {
       const forward = wallTime(this) >= wallTime(that)
       const months = forward ? wholeMonths(that, this) : -wholeMonths(this, that)
-      return whole(key === 'year' ? months / 12 : months)
+      return whole(key === 'year' ? months / 12 : key === 'quarter' ? months / 3 : months)
     }
     const ms =
       key === 'day' || key === 'week'
         ? wallTime(this) - wallTime(that)
         : this.valueOf() - that.valueOf()
     return whole(ms / (UNIT_MS[key] ?? 1))
+  }
+
+  /** Moves by weekdays, skipping Saturdays and Sundays. A weekend start counts from the next weekday. */
+  addBusinessDays(amount: number): $Date {
+    const steps = whole(amount)
+    const direction = steps < 0 ? -1 : 1
+    const next = copy(this.#value)
+    for (let left = Math.abs(steps); left > 0;) {
+      next.setDate(next.getDate() + direction)
+      if (isBusinessDay(next.getDay())) left -= 1
+    }
+    return new $Date(next, this.#kind)
+  }
+
+  /** Signed weekdays from other to this: Monday to Friday of one week is 4. */
+  businessDiff(other: $Date | Date): number {
+    const that = other instanceof Date ? $Date.from(other, 'date') : other
+    const days = Math.round((wallDay(this.#value) - wallDay(that.#value)) / DAY_MS)
+    const direction = days < 0 ? -1 : 1
+    const span = Math.abs(days)
+    let count = Math.floor(span / 7) * 5
+    const cursor = copy(direction > 0 ? that.#value : this.#value)
+    for (let left = span % 7; left > 0; left -= 1) {
+      cursor.setDate(cursor.getDate() + 1)
+      if (isBusinessDay(cursor.getDay())) count += 1
+    }
+    return count * direction || 0
+  }
+
+  /** How far this is from other, in words: `in 3 days`, `2 hours ago`, `yesterday`. */
+  relativeTo(other: $Date | Date): string {
+    const that = other instanceof Date ? $Date.from(other, 'time') : other
+    const timed = this.#kind === 'time' && that.#kind === 'time'
+    const ms = this.valueOf() - that.valueOf()
+    const future = ms > 0
+    if (timed && Math.abs(ms) < DAY_MS) {
+      const seconds = Math.round(Math.abs(ms) / 1000)
+      if (seconds < 45) return 'just now'
+      const minutes = Math.round(seconds / 60)
+      if (minutes < 60) return relative(Math.max(1, minutes), 'minute', future)
+      return relative(Math.round(minutes / 60), 'hour', future)
+    }
+    const days = this.diff(that, 'day')
+    const count = Math.abs(days)
+    if (count === 0) return 'today'
+    if (count === 1) return days > 0 ? 'tomorrow' : 'yesterday'
+    if (count < 14) return relative(count, 'day', days > 0)
+    if (count < 60) return relative(Math.round(count / 7), 'week', days > 0)
+    const months = Math.abs(this.diff(that, 'month'))
+    if (months < 24) return relative(Math.max(2, months), 'month', days > 0)
+    return relative(Math.abs(this.diff(that, 'year')), 'year', days > 0)
+  }
+
+  /** {@link relativeTo} the current moment. */
+  fromNow(clock: Clock = () => new Date()): string {
+    return this.relativeTo($Date.from(clock(), this.#kind))
   }
 
   /** Tokens like YYYY, MMMM, HH; text in `[brackets]` is printed as is. */
@@ -609,7 +735,7 @@ export class $Date {
     return hint === 'string' ? this.toString() : this.valueOf()
   }
 
-  [inspect.custom](): string {
+  [INSPECT](): string {
     return this.toString()
   }
 }
@@ -651,6 +777,177 @@ export function $time(...args: unknown[]): $Date {
   )
 }
 
+type ParseField = 'year' | 'month' | 'day' | 'hour' | 'minute' | 'second' | 'millisecond'
+
+const NAME = '[A-Za-z]+\\.?'
+
+/** How `$date.parse` reads each format token: the pattern it matches and the field it fills. */
+const PARSE_TOKENS: Record<string, { pattern: string; field?: ParseField | 'meridiem' | 'name' }> =
+  {
+    YYYY: { pattern: '(\\d{4})', field: 'year' },
+    YY: { pattern: '(\\d{2})', field: 'year' },
+    MMMM: { pattern: `(${NAME})`, field: 'name' },
+    MMM: { pattern: `(${NAME})`, field: 'name' },
+    MM: { pattern: '(\\d{2})', field: 'month' },
+    M: { pattern: '(\\d{1,2})', field: 'month' },
+    DD: { pattern: '(\\d{2})', field: 'day' },
+    D: { pattern: '(\\d{1,2})', field: 'day' },
+    dddd: { pattern: `(?:${NAME})` },
+    ddd: { pattern: `(?:${NAME})` },
+    HH: { pattern: '(\\d{2})', field: 'hour' },
+    H: { pattern: '(\\d{1,2})', field: 'hour' },
+    hh: { pattern: '(\\d{2})', field: 'hour' },
+    h: { pattern: '(\\d{1,2})', field: 'hour' },
+    mm: { pattern: '(\\d{2})', field: 'minute' },
+    m: { pattern: '(\\d{1,2})', field: 'minute' },
+    ss: { pattern: '(\\d{2})', field: 'second' },
+    s: { pattern: '(\\d{1,2})', field: 'second' },
+    SSS: { pattern: '(\\d{1,3})', field: 'millisecond' },
+    A: { pattern: '([AaPp]\\.?[Mm]\\.?)', field: 'meridiem' },
+    a: { pattern: '([AaPp]\\.?[Mm]\\.?)', field: 'meridiem' }
+  }
+
+const TOKEN = /\[([^\]]*)]|YYYY|MMMM|dddd|MMM|ddd|YY|MM|DD|HH|hh|mm|ss|SSS|A|a|M|D|H|h|m|s/g
+
+function escapePattern(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&').replace(/\s+/g, '\\s+')
+}
+
+function monthFromName(name: string): number {
+  const key = name.replace(/\.$/, '').toLowerCase()
+  const full = MONTH_LABELS.findIndex((label) => label.toLowerCase() === key)
+  if (full >= 0) return full + 1
+  return MONTH_SHORT.findIndex((label) => label.toLowerCase() === key.slice(0, 3)) + 1
+}
+
+/**
+ * Reads text written in a `format` pattern (`DD/MM/YYYY`, `MMM D, YYYY h:mm A`). The result is a
+ * date-time when the pattern has a time token, else a calendar date. Throws when the text does
+ * not fit or names an impossible date.
+ */
+function parseWithFormat(text: string, format: string): $Date {
+  const fields: Array<ParseField | 'meridiem' | 'name'> = []
+  let pattern = ''
+  let last = 0
+  for (const match of format.matchAll(TOKEN)) {
+    pattern += escapePattern(format.slice(last, match.index))
+    last = (match.index ?? 0) + match[0].length
+    if (match[1] !== undefined) {
+      pattern += escapePattern(match[1])
+      continue
+    }
+    const token = PARSE_TOKENS[match[0]]
+    pattern += token.pattern
+    if (token.field) fields.push(match[0] === 'YY' ? 'year' : token.field)
+    if (match[0] === 'YY') fields[fields.length - 1] = 'year'
+  }
+  pattern += escapePattern(format.slice(last))
+  const found = new RegExp(`^\\s*${pattern}\\s*$`).exec(text)
+  const fail = (): never => {
+    throw new Error(`Cannot parse "${text}" as ${format}`)
+  }
+  if (!found) return fail()
+  const now = new Date()
+  const read: Record<ParseField, number> = {
+    year: now.getFullYear(),
+    month: 1,
+    day: 1,
+    hour: 0,
+    minute: 0,
+    second: 0,
+    millisecond: 0
+  }
+  let meridiem = ''
+  let timed = false
+  fields.forEach((field, index) => {
+    const value = found[index + 1]
+    if (field === 'meridiem') {
+      meridiem = value[0].toLowerCase()
+      timed = true
+    } else if (field === 'name') {
+      read.month = monthFromName(value)
+    } else if (field === 'millisecond') {
+      read.millisecond = Number(value.padEnd(3, '0'))
+      timed = true
+    } else {
+      read[field] = Number(value)
+      if (field === 'hour' || field === 'minute' || field === 'second') timed = true
+    }
+  })
+  if (/(^|[^Y])YY($|[^Y])/.test(format.replace(/\[[^\]]*]/g, ''))) {
+    read.year = read.year < 70 ? 2000 + read.year : 1900 + read.year
+  }
+  if (meridiem) {
+    if (read.hour < 1 || read.hour > 12) return fail()
+    read.hour = (read.hour % 12) + (meridiem === 'p' ? 12 : 0)
+  }
+  const built = validDateTime(
+    read.year,
+    read.month,
+    read.day,
+    read.hour,
+    read.minute,
+    read.second,
+    read.millisecond
+  )
+  if (!built) return fail()
+  return $Date.from(built, timed ? 'time' : 'date')
+}
+
+function toDateValue(value: unknown, what: string): $Date {
+  if (value instanceof $Date) return value
+  if (value instanceof Date) return fromNative(value, 'time')
+  if (typeof value === 'string') {
+    const parsed = parseIsoDate(value)
+    if (parsed) return $Date.from(parsed, /\d[ T]\d/.test(value.trim()) ? 'time' : 'date')
+  }
+  throw new Error(`${what} must be a date, like $date("2026-03-02")`)
+}
+
+/** Most dates one `$date.range` call returns. */
+export const MAX_RANGE = 10_000
+
+/**
+ * Text in a `format` pattern as a `$Date`; without a pattern, ISO text (`2026-03-02`,
+ * `2026-03-02 15:04`).
+ */
+export function parseDate(text: unknown, format?: unknown): $Date {
+  if (typeof text !== 'string') throw new Error('$date.parse takes text, like "02/03/2026"')
+  if (format === undefined) return toDateValue(text, `"${text}"`)
+  if (typeof format !== 'string' || !format) {
+    throw new Error('$date.parse takes a format, like "DD/MM/YYYY"')
+  }
+  return parseWithFormat(text, format)
+}
+
+/** Every date from `start` to `end`, both included, stepping by `step` units. */
+export function dateRange(
+  start: unknown,
+  end: unknown,
+  step: unknown = 1,
+  unit: DateUnitInput = 'day'
+): $Date[] {
+  const from = toDateValue(start, 'The start of a range')
+  const to = toDateValue(end, 'The end of a range')
+  if (typeof step !== 'number' || !Number.isInteger(step) || step < 1) {
+    throw new Error('The step of a range must be a whole number of 1 or more')
+  }
+  const key = toUnit(unit)
+  const dates: $Date[] = []
+  for (let index = 0; ; index += 1) {
+    const next = from.add(index * step, key)
+    if (next.valueOf() > to.valueOf()) break
+    if (dates.length >= MAX_RANGE) {
+      throw new Error(`A range can hold at most ${MAX_RANGE} dates. Use a larger step.`)
+    }
+    dates.push(next)
+  }
+  return dates
+}
+
+$date.parse = parseDate
+$date.range = dateRange
+
 function weekdayThisWeek(clock: Clock, weekday: number): $Date {
   return $Date.from(startOfIsoWeek(clock()), 'date').addDays(weekday === 0 ? 6 : weekday - 1)
 }
@@ -670,8 +967,10 @@ export function installDateHelpers(
     $date: {
       configurable: true,
       enumerable: true,
-      value: (...args: unknown[]) =>
-        args.length === 0 ? $Date.from(clock(), 'date') : $date(...args)
+      value: Object.assign(
+        (...args: unknown[]) => (args.length === 0 ? $Date.from(clock(), 'date') : $date(...args)),
+        { parse: parseDate, range: dateRange }
+      )
     },
     $time: {
       configurable: true,

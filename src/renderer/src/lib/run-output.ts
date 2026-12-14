@@ -11,7 +11,18 @@ export type ShownLog =
   | { kind: 'table'; level: RunLog['level']; table: ShownTable }
   | { kind: 'object'; level: RunLog['level']; text: string }
 
+/** A page the run saved; `id` is empty for one that was not saved. */
+export type ShownSave = {
+  id: string
+  spaceId: string
+  title: string
+  type: 'csv' | 'json'
+  note: string
+  failed: boolean
+}
+
 export type ShownRun = {
+  saves: ShownSave[]
   logs: ShownLog[]
   hiddenLogs: number
   result: string
@@ -74,12 +85,44 @@ function shownLog(value: unknown): ShownLog {
   return { kind: 'text', level, text: outputText(line.message) }
 }
 
+const MAX_SAVE_CHIPS = 40
+
+function shownSaves(saved: unknown, unsaved: unknown): ShownSave[] {
+  const out: ShownSave[] = []
+  const type = (value: unknown): 'csv' | 'json' => (value === 'json' ? 'json' : 'csv')
+  for (const raw of Array.isArray(saved) ? saved.slice(0, MAX_SAVE_CHIPS) : []) {
+    const item = record(raw)
+    if (typeof item.id !== 'string' || typeof item.spaceId !== 'string') continue
+    out.push({
+      id: item.id,
+      spaceId: item.spaceId,
+      title: outputText(item.title).slice(0, 120),
+      type: type(item.type),
+      note: item.action === 'replaced' ? 'Updated' : 'Created',
+      failed: false
+    })
+  }
+  for (const raw of Array.isArray(unsaved) ? unsaved.slice(0, MAX_SAVE_CHIPS) : []) {
+    const item = record(raw)
+    out.push({
+      id: '',
+      spaceId: '',
+      title: outputText(item.title).slice(0, 120),
+      type: type(item.type),
+      note: outputText(item.reason).slice(0, 400) || 'Not saved',
+      failed: true
+    })
+  }
+  return out
+}
+
 /** What the output panel shows for a run, capped so a huge run cannot freeze the window. */
 export function shownRun(run: unknown): ShownRun {
   const value = record(run)
   const logs = Array.isArray(value.logs) ? value.logs : []
   const kind = value.resultKind
   return {
+    saves: shownSaves(value.saved, value.unsaved),
     logs: logs.slice(0, MAX_LOG_LINES).map(shownLog),
     hiddenLogs: Math.max(0, logs.length - MAX_LOG_LINES),
     result: kind === 'table' || kind === 'object' ? '' : outputText(value.result),
@@ -93,6 +136,7 @@ export function shownRun(run: unknown): ShownRun {
 export function isEmptyRun(run: unknown): boolean {
   const shown = shownRun(run)
   return (
+    shown.saves.length === 0 &&
     shown.logs.length === 0 &&
     !shown.result &&
     !shown.table &&

@@ -101,6 +101,25 @@ export type RunLog = {
   object?: unknown
 }
 
+/** The page types a script can save: `$csv.save` and `$json.save`. */
+export type SavedPageType = 'csv' | 'json'
+
+/** A page a run saved. */
+export type SavedPage = {
+  id: string
+  spaceId: string
+  title: string
+  type: SavedPageType
+  action: 'created' | 'replaced'
+}
+
+/** A page a run asked to save that was not written, and why. */
+export type UnsavedPage = {
+  title: string
+  type: SavedPageType
+  reason: string
+}
+
 export type RunResult = {
   logs: RunLog[]
   result?: string
@@ -108,6 +127,9 @@ export type RunResult = {
   resultTable?: string[][]
   resultObject?: unknown
   error?: string
+  /** Pages the run saved, in the order it first saved them. */
+  saved?: SavedPage[]
+  unsaved?: UnsavedPage[]
 }
 
 /** When a run started (epoch ms) and how long it took; `ms` is null while it is still running. */

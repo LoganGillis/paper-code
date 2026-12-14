@@ -5,11 +5,12 @@ import {
   CSV_GLOBALS,
   DATE_GLOBALS,
   DATE_MEMBERS,
+  FORMAT_GLOBALS,
   GROUPED_MEMBERS,
   JSON_GLOBALS,
   SECRET_GLOBALS,
   TABLE_MEMBERS,
-  TABLE_STATICS,
+  helperStatics,
   type HelperDoc,
   type HelperReturn
 } from '@shared/helpers/docs'
@@ -100,10 +101,14 @@ export const REQUIRE_DOC: HelperDoc = {
 }
 
 const HELPER_GLOBALS = new Map<string, HelperDoc>(
-  [...DATE_GLOBALS, ...CSV_GLOBALS, ...JSON_GLOBALS, ...SECRET_GLOBALS, REQUIRE_DOC].map((doc) => [
-    doc.label,
-    doc
-  ])
+  [
+    ...DATE_GLOBALS,
+    ...CSV_GLOBALS,
+    ...JSON_GLOBALS,
+    ...SECRET_GLOBALS,
+    ...FORMAT_GLOBALS,
+    REQUIRE_DOC
+  ].map((doc) => [doc.label, doc])
 )
 
 /** The docs for a global that is not shadowed: a `$` helper, `require`, or a sandbox built-in. */
@@ -118,7 +123,17 @@ function byLabel<T extends { label: string }>(list: readonly T[]): Map<string, T
 const TABLE_DOCS = byLabel(TABLE_MEMBERS)
 const GROUPED_DOCS = byLabel(GROUPED_MEMBERS)
 const DATE_DOCS = byLabel(DATE_MEMBERS)
-const TABLE_STATIC_DOCS = byLabel(TABLE_STATICS)
+/** The methods of a `$` helper with statics (`$csv`, `$json`, `$date`, `$fmt`, `$Table`). */
+function staticDoc(owner: string, name: string): HelperDoc | null {
+  return helperStatics(owner)?.find((doc) => doc.label === name) ?? null
+}
+
+/** The helper whose methods `shape` lists after a dot, if it is one. */
+export function staticsOf(shape: Shape): string | null {
+  if (shape.t === 'namespace') return helperStatics(shape.name) ? shape.name : null
+  if (shape.t === 'function' && shape.statics) return shape.statics
+  return null
+}
 
 /** Globals with static members even when the native docs have none for them. */
 const NAMESPACES = new Set([
@@ -479,8 +494,10 @@ export class Analysis {
     if (name === '$secrets') return { t: 'secrets' }
     const helper = HELPER_GLOBALS.get(name)
     if (helper) {
+      const statics = helperStatics(name) ? name : undefined
       if (helper.kind === 'class') return { t: 'namespace', name }
-      if (helper.kind === 'function') return helperFunction(helper)
+      if (helper.kind === 'function') return { ...helperFunction(helper), statics }
+      if (statics) return { t: 'namespace', name }
       return helperReturn(helper.returns)
     }
     if (NAMESPACES.has(name) || NATIVE_STATICS[name]) return { t: 'namespace', name }
@@ -683,8 +700,26 @@ export class Analysis {
     const name = target.name
     if (!receiver) return UNKNOWN
     if (receiver.t === 'table') {
-      if (name !== 'where' || argIndex !== 0) return UNKNOWN
+      if (name === 'reduce' && argIndex === 0) {
+        if (index === 0) return target.args[1] ? this.typeOf(target.args[1]) : UNKNOWN
+        return index === 1 ? rowOf(receiver) : index === 2 ? NUMBER : UNKNOWN
+      }
+      if (!ROW_CALLBACKS.has(name) || argIndex !== 0) return UNKNOWN
       return index === 0 ? rowOf(receiver) : index === 1 ? NUMBER : UNKNOWN
+    }
+    if (receiver.t === 'grouped') {
+      if (!GROUP_CALLBACKS.has(name) || argIndex !== 0) return UNKNOWN
+      if (index === 0) return { t: 'table', columns: receiver.columns, exact: receiver.exact }
+      if (index === 1) {
+        const keys = receiver.keys.map((key) =>
+          plain(
+            receiver.columns.find((column) => column.name === key),
+            key
+          )
+        )
+        return { t: 'row', columns: keys, exact: receiver.exact }
+      }
+      return index === 2 && name !== 'having' ? NUMBER : UNKNOWN
     }
     if (receiver.t === 'array') {
       const item = receiver.item
@@ -811,9 +846,13 @@ export class Analysis {
       }
       case 'secrets':
         return STRING
+      case 'function': {
+        const doc = shape.statics ? staticDoc(shape.statics, name) : null
+        return doc ? helperFunction(doc) : this.nativeMember(shape, name)
+      }
       case 'namespace': {
-        if (shape.name === '$Table') {
-          const doc = TABLE_STATIC_DOCS.get(name)
+        if (helperStatics(shape.name)) {
+          const doc = staticDoc(shape.name, name)
           return doc ? helperFunction(doc) : UNKNOWN
         }
         const native = NATIVE_STATICS[shape.name]?.find((item) => item.label === name)
@@ -892,8 +931,9 @@ export class Analysis {
     if (receiver.t === 'table') doc = TABLE_DOCS.get(name) ?? null
     else if (receiver.t === 'grouped') doc = GROUPED_DOCS.get(name) ?? null
     else if (receiver.t === 'date') doc = DATE_DOCS.get(name) ?? null
-    else if (receiver.t === 'namespace' && receiver.name === '$Table') {
-      doc = TABLE_STATIC_DOCS.get(name) ?? null
+    else {
+      const owner = staticsOf(receiver)
+      if (owner) doc = staticDoc(owner, name)
     }
     if (doc) return { doc, native: null }
     const list =
@@ -928,6 +968,8 @@ export class Analysis {
       if (fromName.t !== 'unknown') return fromName
       return target.native ? nativeReturn(target.native, UNKNOWN) : UNKNOWN
     }
+    const owner = staticsOf(receiver)
+    if (owner) return this.helperStatic(owner, name, args, target)
     if (receiver.t === 'table') return this.tableMethod(receiver, name, args)
     if (receiver.t === 'grouped') return this.groupedMethod(receiver, name, args)
     if (receiver.t === 'date') return helperReturn(target.doc?.returns)
@@ -995,12 +1037,92 @@ export class Analysis {
       : { t: 'table', columns: [], exact: false }
   }
 
+  /** What a method of a `$` helper returns: `$csv.save`, `$json.get`, `$Table.from`, … */
+  private helperStatic(owner: string, name: string, args: Node[], target: CallTarget): Shape {
+    const arg = (index: number): Shape => (args[index] ? this.typeOf(args[index]) : UNKNOWN)
+    const unknownTable: Shape = { t: 'table', columns: [], exact: false }
+    switch (`${owner}.${name}`) {
+      case '$Table.fromRows':
+        return this.tableFromRows(arg(0))
+      case '$Table.from':
+      case '$Table.fromJson':
+      case '$json.toTable':
+        return this.tableFromData(arg(0))
+      case '$csv.save':
+        return this.tableFromData(arg(1))
+      case '$csv.parse':
+      case '$Table.fromCsv':
+        return unknownTable
+      case '$json.save': {
+        const value = arg(1)
+        return value.t === 'table' ? arrayOf(rowOf(value)) : value
+      }
+      case '$json.parse':
+      case '$json.unflatten':
+        return UNKNOWN
+      case '$json.clone':
+      case '$json.sortKeys':
+      case '$json.set':
+        return arg(0)
+      case '$json.get': {
+        const path = args[1]?.name === 'String' ? stringValue(this.text(args[1])) : null
+        return path === null ? UNKNOWN : this.atPath(arg(0), path)
+      }
+      case '$json.pick':
+      case '$json.omit': {
+        const from = arg(0)
+        const keys = this.strings(args.slice(1))
+        if (from.t !== 'object' || !keys) return objectOf({})
+        const props = new Map(
+          [...from.props].filter(([key]) => keys.includes(key) === (name === 'pick'))
+        )
+        return { t: 'object', props, more: from.more }
+      }
+      case '$json.merge':
+        return args.map((node) => this.typeOf(node)).reduce(spread, objectOf({}))
+      case '$json.diff':
+        return arrayOf(objectOf({ path: STRING, change: STRING, from: UNKNOWN, to: UNKNOWN }))
+      case '$json.flatten':
+        return { t: 'object', props: new Map(), more: true }
+      default:
+        return helperReturn(target.doc?.returns)
+    }
+  }
+
+  /** The value at a literal `a.b[0]` path inside a known shape. */
+  private atPath(shape: Shape, path: string): Shape {
+    let current = shape
+    for (const part of path.split(/[.[\]]+/).filter(Boolean)) {
+      if (current.t === 'array') current = current.item
+      else if (current.t === 'object') current = current.props.get(part) ?? UNKNOWN
+      else if (current.t === 'row') current = this.member(current, part)
+      else return UNKNOWN
+      if (current.t === 'unknown') return UNKNOWN
+    }
+    return current
+  }
+
+  /** The table `$Table.from` builds from a value of this shape; nested objects make `a.b` columns. */
+  private tableFromData(data: Shape): Shape {
+    if (data.t === 'table') return { t: 'table', columns: data.columns, exact: data.exact }
+    let rows = data
+    if (data.t === 'object') {
+      const lists = [...data.props.values()].filter((value) => value.t === 'array')
+      if (lists.length !== 1 || data.more) return { t: 'table', columns: [], exact: false }
+      rows = lists[0]
+    }
+    const item = rows.t === 'array' ? rows.item : UNKNOWN
+    const found = item.t === 'row' || item.t === 'object' ? columnsOf(item) : null
+    if (!found) return { t: 'table', columns: [], exact: false }
+    const nested = found.columns.some((column) => {
+      const shape = columnShape(column)
+      return shape.t === 'object' || shape.t === 'unknown' || shape.t === 'row'
+    })
+    return { t: 'table', columns: found.columns, exact: found.exact && !nested }
+  }
+
   private staticCall(space: string, name: string, args: Node[], target: CallTarget): Shape {
     const first = args[0] ? this.typeOf(args[0]) : UNKNOWN
-    if (space === '$Table') {
-      if (name === 'fromRows') return this.tableFromRows(first)
-      return { t: 'table', columns: [], exact: false }
-    }
     if (space === 'Object') {
       if (name === 'keys') {
         if (first.t === 'object' && !first.more) {
@@ -1156,7 +1278,243 @@ export class Analysis {
       case 'sort':
       case 'dropNull':
       case 'sample':
+      case 'slice':
+      case 'skip':
+      case 'top':
+      case 'bottom':
+      case 'fillDown':
+      case 'intersect':
+      case 'except':
         return out(columns)
+      case 'trim':
+      case 'replace': {
+        // The cells' text changes, so the values listed for the column no longer hold.
+        const names = this.strings(name === 'replace' ? args.slice(0, 1) : args)
+        if (!names) return out(columns, false)
+        const all = name === 'trim' && names.length === 0
+        return out(
+          columns.map((column) =>
+            all || names.includes(column.name)
+              ? { ...column, values: undefined, more: undefined }
+              : column
+          )
+        )
+      }
+      case 'first':
+      case 'last':
+      case 'find':
+        return rowOf(table)
+      case 'some':
+      case 'every':
+        return BOOLEAN
+      case 'map':
+        return arrayOf(args[0] ? this.returnOf(args[0]) : UNKNOWN)
+      case 'reduce': {
+        const start = args[1] ? this.typeOf(args[1]) : UNKNOWN
+        return isVague(start) && args[0] ? this.returnOf(args[0]) : start
+      }
+      case 'partition': {
+        const same = out(columns)
+        return tupleOf([same, same])
+      }
+      case 'chunk':
+        return arrayOf(out(columns))
+      case 'pluck':
+      case 'distinct':
+      case 'mode': {
+        const names = this.strings(args.slice(0, 1))
+        const column = names?.[0] ? columns.find((item) => item.name === names[0]) : undefined
+        const cell = column ? columnShape(column) : UNKNOWN
+        return name === 'mode' ? cell : arrayOf(cell)
+      }
+      case 'std':
+      case 'variance':
+      case 'quantile':
+        return NUMBER
+      case 'toJson':
+      case 'toMarkdown':
+      case 'toTsv':
+        return STRING
+      case 'describe':
+        return out(
+          [
+            { name: 'column', kind: 'string' },
+            ...['count', 'mean', 'std', 'min', 'q1', 'median', 'q3', 'max'].map((stat): Column => ({
+              name: stat,
+              kind: 'number'
+            }))
+          ],
+          true
+        )
+      case 'bins':
+        return out(
+          ['from', 'to', 'count'].map((stat): Column => ({ name: stat, kind: 'number' })),
+          true
+        )
+      case 'countBy': {
+        const names = this.strings(args.slice(0, 1))
+        if (!names?.[0]) return out([], false)
+        const count = names[0] === 'count' ? 'count_2' : 'count'
+        return out([find(names[0]), { name: count, kind: 'number' }], exact)
+      }
+      case 'rank':
+      case 'cumsum': {
+        const names = this.strings(args.slice(0, 1))
+        const given = name === 'rank' ? args[2] : args[1]
+        const into = given
+          ? this.strings([given])?.[0]
+          : name === 'rank'
+            ? 'rank'
+            : names?.[0] && `${names[0]}_total`
+        if (!into) return out(columns, false)
+        const next = new Map(columns.map((column) => [column.name, column]))
+        next.set(into, { name: into, kind: 'number' })
+        return out([...next.values()])
+      }
+      case 'explode': {
+        const names = this.strings(args.slice(0, 1))
+        if (!names?.[0]) return out(columns, false)
+        return out(
+          columns.map((column) =>
+            column.name === names[0] ? plain(undefined, column.name) : column
+          )
+        )
+      }
+      case 'split': {
+        const into = args[2]?.name === 'ArrayExpression' ? this.strings(expressions(args[2])) : null
+        if (!into) return out(columns, false)
+        const next = new Map(columns.map((column) => [column.name, column]))
+        for (const item of into) next.set(item, plain(undefined, item))
+        return out([...next.values()])
+      }
+      case 'combine': {
+        const into = this.strings(args.slice(1, 2))?.[0]
+        if (!into) return out(columns, false)
+        const next = new Map(columns.map((column) => [column.name, column]))
+        next.set(into, { name: into, kind: 'string' })
+        return out([...next.values()])
+      }
+      case 'reorder': {
+        const names = this.strings(args)
+        if (!names) return out(columns, false)
+        return out([
+          ...names.map(find),
+          ...columns.filter((column) => !names.includes(column.name))
+        ])
+      }
+      case 'cast': {
+        const entries = args[0]?.name === 'ObjectExpression' ? this.literalEntries(args[0]) : null
+        if (!entries) return out(columns, false)
+        const next = new Map(columns.map((column) => [column.name, column]))
+        for (const [key, value] of entries) {
+          const type = value.name === 'String' ? stringValue(this.text(value)) : null
+          const shape =
+            type === null
+              ? this.returnOf(value)
+              : type === 'number' || type === 'integer'
+                ? NUMBER
+                : type === 'string'
+                  ? STRING
+                  : type === 'boolean'
+                    ? BOOLEAN
+                    : type.startsWith('date')
+                      ? DATE
+                      : UNKNOWN
+          next.set(key, columnOf(key, shape))
+        }
+        return out([...next.values()])
+      }
+      case 'melt': {
+        const keep =
+          args[0]?.name === 'ArrayExpression'
+            ? this.strings(expressions(args[0]))
+            : this.strings(args.slice(0, 1))
+        const label = args[1] ? this.strings([args[1]])?.[0] : 'column'
+        const value = args[2] ? this.strings([args[2]])?.[0] : 'value'
+        if (!keep || !label || !value) return out([], false)
+        return out([...keep.map(find), { name: label, kind: 'string' }, plain(undefined, value)])
+      }
+      case 'pivot': {
+        const names = this.strings(args.slice(0, 2))
+        if (!names || names.length < 2) return out([], false)
+        const across = columns.find((column) => column.name === names[1])
+        const headers = across?.values && !across.more ? across.values.map(String) : []
+        // A value filtered out upstream may still be listed, so the columns are a guess.
+        return out([find(names[0]), ...headers.map((header) => plain(undefined, header))], false)
+      }
+      case 'transpose': {
+        const header = this.strings(args.slice(0, 1))?.[0]
+        const label = header ?? 'column'
+        const across = header ? columns.find((column) => column.name === header) : undefined
+        const headers = across?.values && !across.more ? across.values.map(String) : []
+        return out(
+          [{ name: label, kind: 'string' }, ...headers.map((item) => plain(undefined, item))],
+          false
+        )
+      }
+      case 'diff': {
+        const key = this.strings(args.slice(1, 2))?.[0]
+        if (!key) return out([], false)
+        return out([
+          find(key),
+          {
+            name: key === 'change' ? 'change_2' : 'change',
+            kind: 'string',
+            values: ['removed', 'changed', 'added']
+          },
+          { name: key === 'columns' ? 'columns_2' : 'columns', kind: 'string' }
+        ])
+      }
+      case 'crossJoin': {
+        const other = args[0] ? this.typeOf(args[0]) : UNKNOWN
+        if (other.t !== 'table') return out(columns, false)
+        const left = new Set(columns.map((column) => column.name))
+        return out(
+          [
+            ...columns,
+            ...other.columns.map((column) =>
+              left.has(column.name) ? { ...column, name: `${column.name}_right` } : column
+            )
+          ],
+          exact && other.exact
+        )
+      }
+      case 'lookup': {
+        const other = args[0] ? this.typeOf(args[0]) : UNKNOWN
+        const on = args[1]
+        let rightKey: string | null = null
+        if (on?.name === 'String') rightKey = stringValue(this.text(on))
+        else if (on?.name === 'ObjectExpression') {
+          const right = this.literalEntries(on)?.get('right')
+          if (right?.name === 'String') rightKey = stringValue(this.text(right))
+        }
+        const picked = this.strings(args.slice(2))
+        if (other.t !== 'table' || rightKey === null || !picked) return out(columns, false)
+        const left = new Set(columns.map((column) => column.name))
+        const wanted =
+          picked.length > 0
+            ? picked.map(
+                (item) =>
+                  other.columns.find((column) => column.name === item) ?? plain(undefined, item)
+              )
+            : other.columns.filter((column) => column.name !== rightKey)
+        return out(
+          [
+            ...columns,
+            ...wanted.map((column) => ({
+              ...column,
+              name: left.has(column.name) ? `${column.name}_right` : column.name,
+              blanks: true
+            }))
+          ],
+          exact && (picked.length > 0 || other.exact)
+        )
+      }
+      case 'union': {
+        const other = args[0] ? this.typeOf(args[0]) : UNKNOWN
+        if (other.t !== 'table') return out(columns, false)
+        return out(mergeColumns(columns, other.columns), exact && other.exact)
+      }
       case 'select': {
         const names = this.strings(args)
         return names ? out(names.map(find)) : out(columns, false)
@@ -1234,7 +1592,9 @@ export class Analysis {
         return column ? columnShape({ ...column, values: undefined }) : UNKNOWN
       }
       case 'innerJoin':
-      case 'leftJoin': {
+      case 'leftJoin':
+      case 'rightJoin':
+      case 'fullJoin': {
         const other = args[0] ? this.typeOf(args[0]) : UNKNOWN
         if (other.t !== 'table') return out(columns, false)
         const on = args[1]
@@ -1251,8 +1611,18 @@ export class Analysis {
           .map((column) =>
             left.has(column.name) ? { ...column, name: `${column.name}_right` } : column
           )
-          .map((column) => (name === 'leftJoin' ? { ...column, blanks: true } : column))
-        return out([...columns, ...added], exact && other.exact)
+          .map((column) => (name === 'innerJoin' ? column : { ...column, blanks: true }))
+        // Rows only the other table has fill the key from its side, so its values can grow.
+        const kept =
+          name === 'rightJoin' || name === 'fullJoin'
+            ? columns.map((column) => ({
+                ...column,
+                blanks: true,
+                values: undefined,
+                more: undefined
+              }))
+            : columns
+        return out([...kept, ...added], exact && other.exact)
       }
       case 'concat': {
         const other = args[0] ? this.typeOf(args[0]) : UNKNOWN
@@ -1300,6 +1670,24 @@ export class Analysis {
         const names = this.strings(args.slice(0, 1))
         return names?.[0] !== undefined ? out([{ name: names[0], kind: 'number' }]) : out([], false)
       }
+      case 'min':
+      case 'max':
+      case 'median': {
+        const names = this.strings(args.slice(0, 1))
+        if (names?.[0] === undefined) return out([], false)
+        return out([
+          name === 'median'
+            ? { name: names[0], kind: 'number' }
+            : { ...source(names[0]), values: undefined, more: undefined }
+        ])
+      }
+      case 'get':
+      case 'having':
+        return { t: 'table', columns: group.columns, exact: group.exact }
+      case 'map':
+        return arrayOf(args[0] ? this.returnOf(args[0]) : UNKNOWN)
+      case 'each':
+        return UNDEFINED
       case 'agg': {
         const entries = args[0]?.name === 'ObjectExpression' ? this.literalEntries(args[0]) : null
         if (!entries) return out([], false)
@@ -1308,9 +1696,11 @@ export class Analysis {
           if (value.name === 'String') {
             const how = stringValue(this.text(value))
             extra.push(
-              how === 'min' || how === 'max' || how === 'first' || how === 'last'
+              how === 'min' || how === 'max' || how === 'first' || how === 'last' || how === 'mode'
                 ? { ...source(key), values: undefined, more: undefined }
-                : { name: key, kind: 'number' }
+                : how === 'list'
+                  ? columnOf(key, arrayOf(columnShape({ ...source(key), values: undefined })))
+                  : { name: key, kind: 'number' }
             )
           } else {
             const shape = this.typeOf(value)
@@ -1588,6 +1978,12 @@ export class Analysis {
   }
 }
 
+/** `$Table` methods whose first argument may be `(row, index) => …`. */
+const ROW_CALLBACKS = new Set(['where', 'find', 'some', 'every', 'map', 'partition'])
+
+/** `$Grouped` methods that take `(rows, key) => …`. */
+const GROUP_CALLBACKS = new Set(['map', 'each', 'having'])
+
 const ITEM_CALLBACKS = new Set([
   'map',
   'filter',
@@ -1727,6 +2123,16 @@ export function helperReturn(returns: HelperReturn | undefined): Shape {
       return { t: 'grouped', keys: [], columns: [], exact: false }
     case 'rows':
       return arrayOf({ t: 'row', columns: [], exact: false })
+    case 'row':
+      return { t: 'row', columns: [], exact: false }
+    case 'list':
+      return arrayOf(UNKNOWN)
+    case 'tables':
+      return arrayOf({ t: 'table', columns: [], exact: false })
+    case 'object':
+      return { t: 'object', props: new Map(), more: true }
+    case 'dates':
+      return arrayOf(DATE)
     case 'strings':
       return arrayOf(STRING)
     case 'shape':

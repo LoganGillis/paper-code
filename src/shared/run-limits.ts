@@ -1,4 +1,4 @@
-import type { RunLog, RunResult } from './api'
+import type { RunLog, RunResult, SavedPageType, UnsavedPage } from './api'
 
 /** Log lines kept per run, not counting the truncation note. */
 export const MAX_LOGS = 2000
@@ -19,6 +19,25 @@ export const MAX_OBJECT_BREADTH = 1000
 export const MAX_OBJECT_ITEMS = 10_000
 export const MAX_OBJECT_DEPTH = 24
 export const OUTPUT_TRUNCATED = 'Output truncated'
+/** Pages one run may save with `$csv.save` and `$json.save`. */
+export const MAX_SAVES = 20
+/** Characters one saved page may hold. */
+export const MAX_SAVE_CHARS = 2_000_000
+/** Characters all the pages of one run may hold together. */
+export const MAX_SAVE_TOTAL_CHARS = 8_000_000
+/** Characters in a saved page's title, the same limit `pages.create` has. */
+export const MAX_SAVE_TITLE = 120
+/** Main re-limits a reply at this many times the runner's limits, so it only trims a misbehaving runner. */
+export const REPLY_SCALE = 2
+
+/** Why a run that ended in an error wrote none of the pages it saved. */
+export const NOT_SAVED_AFTER_ERROR = 'The script failed, so nothing was saved.'
+
+/** A page a script asked to save. Main writes it after the run; it never reaches a window. */
+export type RunSave = { type: SavedPageType; title: string; content: string }
+
+/** What a script process answers: the run's result and the pages it asked to save. */
+export type RunReply = RunResult & { saves?: RunSave[] }
 
 const LEVELS = new Set<string>(['log', 'info', 'warn', 'error'])
 const KINDS = new Set<string>(['text', 'table', 'object'])
@@ -200,6 +219,140 @@ export class LogSink {
   }
 }
 
+function countText(count: number): string {
+  return String(count).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
+
+const OWN_EXTENSION: Record<SavedPageType, RegExp> = { csv: /\.csv$/i, json: /\.json$/i }
+
+function hasControlCharacter(text: string): boolean {
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index)
+    if (code < 32 || code === 127) return true
+  }
+  return false
+}
+
+/**
+ * The title a saved page gets: trimmed, without its own type's extension (`orders.json` saves
+ * as `orders`). Throws a readable error for a name that cannot be a title. A slash is refused
+ * because a page is always saved next to its script, never by path.
+ */
+export function saveTitle(type: SavedPageType, name: unknown): string {
+  if (typeof name !== 'string') throw new Error('Pass a page name as a string')
+  const trimmed = name.trim()
+  const title = trimmed.replace(OWN_EXTENSION[type], '').trim() || trimmed
+  if (!title) throw new Error('A saved page needs a name')
+  if (hasControlCharacter(title)) {
+    throw new Error('A page name cannot have line breaks or control characters')
+  }
+  if (title.includes('/')) {
+    throw new Error(
+      `"${clip(title, 80)}" has a slash. A page is saved next to its script, by title`
+    )
+  }
+  if (title.length > MAX_SAVE_TITLE) {
+    throw new Error(`A page name can be at most ${MAX_SAVE_TITLE} characters`)
+  }
+  return title
+}
+
+function isSavedType(value: unknown): value is SavedPageType {
+  return value === 'csv' || value === 'json'
+}
+
+/**
+ * One page a script asks to save, checked: a CSV or JSON type, a usable title, and text within
+ * {@link MAX_SAVE_CHARS} (times `scale`). Throws a readable error otherwise.
+ */
+export function checkSave(raw: unknown, scale = 1): RunSave {
+  const input = isRecord(raw) ? raw : {}
+  if (!isSavedType(input.type)) throw new Error('Only CSV and JSON pages can be saved')
+  const title = saveTitle(input.type, input.title)
+  const content = input.content
+  if (typeof content !== 'string') throw new Error(`Nothing to save as "${title}"`)
+  if (content.length > MAX_SAVE_CHARS * scale) {
+    throw new Error(
+      `"${title}" is too large to save: ${countText(content.length)} characters, and a page can hold ${countText(MAX_SAVE_CHARS)}`
+    )
+  }
+  return { type: input.type, title, content }
+}
+
+/**
+ * Collects the pages a run saves, up to {@link MAX_SAVES} pages, {@link MAX_SAVE_CHARS} each and
+ * {@link MAX_SAVE_TOTAL_CHARS} in all (sizes times `scale`). A later save of the same title and
+ * type replaces the earlier one and keeps its place.
+ */
+export class SaveSink {
+  private readonly pages = new Map<string, RunSave>()
+  private chars = 0
+
+  constructor(private readonly scale = 1) {}
+
+  /** Adds a page and returns it as stored. Throws a readable error when it is not allowed. */
+  add(raw: unknown): RunSave {
+    const save = checkSave(raw, this.scale)
+    const { title, content } = save
+    const key = `${save.type}\n${title}`
+    const before = this.pages.get(key)
+    if (!before && this.pages.size >= MAX_SAVES) {
+      throw new Error(`A run can save at most ${MAX_SAVES} pages`)
+    }
+    const total = this.chars - (before?.content.length ?? 0) + content.length
+    if (total > MAX_SAVE_TOTAL_CHARS * this.scale) {
+      throw new Error(
+        `A run can save at most ${countText(MAX_SAVE_TOTAL_CHARS)} characters across its pages`
+      )
+    }
+    this.chars = total
+    this.pages.set(key, save)
+    return save
+  }
+
+  get saves(): RunSave[] {
+    return [...this.pages.values()]
+  }
+}
+
+/**
+ * The saves in a reply, rebuilt one by one within the limits. A save that does not fit is listed
+ * in `unsaved` with the reason instead.
+ */
+function limitSaves(
+  input: Record<string, unknown>,
+  scale: number
+): Pick<RunReply, 'saves' | 'unsaved'> {
+  const unsaved: UnsavedPage[] = []
+  const note = (title: unknown, type: unknown, reason: unknown): void => {
+    if (!isSavedType(type) || unsaved.length >= MAX_SAVES * 2) return
+    unsaved.push({
+      title: asText(title, MAX_SAVE_TITLE * scale),
+      type,
+      reason: asText(reason, MAX_TEXT * scale)
+    })
+  }
+  if (Array.isArray(input.unsaved)) {
+    for (const raw of input.unsaved) {
+      if (isRecord(raw)) note(raw.title, raw.type, raw.reason)
+    }
+  }
+  const sink = new SaveSink(scale)
+  if (Array.isArray(input.saves)) {
+    for (const raw of input.saves.slice(0, MAX_SAVES * 4)) {
+      try {
+        sink.add(raw)
+      } catch (cause) {
+        if (isRecord(raw)) note(raw.title, raw.type, cause instanceof Error ? cause.message : '')
+      }
+    }
+  }
+  return {
+    ...(sink.saves.length > 0 ? { saves: sink.saves } : {}),
+    ...(unsaved.length > 0 ? { unsaved } : {})
+  }
+}
+
 /** The result fields of a run (everything but the logs) within the output limits. */
 export function limitOutcome(raw: unknown, scale = 1): Omit<RunResult, 'logs'> {
   return new Limiter(scale).outcome(raw)
@@ -207,13 +360,14 @@ export function limitOutcome(raw: unknown, scale = 1): Omit<RunResult, 'logs'> {
 
 /**
  * Rebuilds a run result field by field within the output limits. Fields of the wrong type are
- * dropped, so this is safe to call on anything a script process sends back.
+ * dropped, so this is safe to call on anything a script process sends back. `saved` is main's to
+ * write, so it is never taken from the reply.
  */
-export function limitRunResult(raw: unknown, scale = 1): RunResult {
+export function limitRunResult(raw: unknown, scale = 1): RunReply {
   const input = isRecord(raw) ? raw : {}
   const sink = new LogSink(scale)
   if (Array.isArray(input.logs)) {
     for (const log of input.logs) if (!sink.push(log)) break
   }
-  return { logs: sink.logs, ...limitOutcome(input, scale) }
+  return { logs: sink.logs, ...limitOutcome(input, scale), ...limitSaves(input, scale) }
 }

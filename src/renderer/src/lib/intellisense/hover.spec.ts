@@ -105,3 +105,12 @@ describe('hover', () => {
     expect(hover(`$today.add(1, "fort¶night")`)).toBeNull()
   })
 })
+
+describe('hover on the helper library', () => {
+  it('shows a static helper’s doc and what it returns', () => {
+    expect(hover(`$fmt.mo¶ney(5)`)?.code).toContain('money(n, symbol="$", decimals=2) → string')
+    expect(hover(`$csv.sa¶ve("x", [])`)?.code).toContain('save(name, data) → $Table')
+    expect(hover(`${IMPORT}const s¶ = orders.describe()`)?.code).toBe('s: $Table · 9 columns')
+    expect(hover(`const n¶ = $json.get({ a: { b: 2 } }, "a.b")`)?.code).toBe('n: number')
+  })
+})
