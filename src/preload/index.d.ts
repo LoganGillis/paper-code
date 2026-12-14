@@ -3,6 +3,12 @@ import type { OutputSnapshot, RpcResult, UpdateStatus } from '../shared/api'
 declare global {
   interface Window {
     api: {
+      /** Runs `callback` (with any others) before the window closes or the app quits. */
+      onFlushSaves: (callback: () => Promise<void>) => () => void
+      spelling: {
+        isMisspelled: (word: string) => boolean
+        suggestions: (word: string) => string[]
+      }
       invoke: (path: string, input?: unknown) => Promise<RpcResult>
       onCloseTab: (callback: () => void) => () => void
       onUpdateStatus: (callback: (status: UpdateStatus) => void) => () => void
