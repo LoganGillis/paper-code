@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { isDeskPageId } from '@/lib/desk'
 import { isGuidePageId } from '@/lib/guide'
+import { modalOpen } from '@/lib/modal'
 import { isMac } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
@@ -42,6 +43,8 @@ export function TabBar(): React.JSX.Element {
 
   const lastClose = useRef(0)
   const requestClose = useCallback((): void => {
+    // ⌘W over a dialog must not close the tab behind it.
+    if (modalOpen()) return
     const now = Date.now()
     if (now - lastClose.current < 80) return
     lastClose.current = now
@@ -64,6 +67,7 @@ export function TabBar(): React.JSX.Element {
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
+      if (modalOpen()) return
       if (event.key.toLowerCase() === 'w') {
         event.preventDefault()
         requestClose()
