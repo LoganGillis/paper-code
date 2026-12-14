@@ -59,6 +59,18 @@ const navClick = EditorView.domEventHandlers({
   }
 })
 
+// A held ⌘↵ repeats the keydown; only the first one runs.
+const runOnce = Prec.highest(
+  EditorView.domEventHandlers({
+    keydown(event) {
+      if (!event.repeat || event.key !== 'Enter' || !(event.metaKey || event.ctrlKey)) return false
+      event.preventDefault()
+      event.stopPropagation()
+      return true
+    }
+  })
+)
+
 const runKeymap = Prec.highest(
   keymap.of([
     {
@@ -287,6 +299,7 @@ export function CodeEditor({
         : [javascript({ typescript: language === 'typescript', jsx: false })]),
       ...(language === 'json' ? [] : createPaperAutocomplete(specs)),
       navClick,
+      runOnce,
       runKeymap,
       search({
         top: true,
@@ -314,7 +327,7 @@ export function CodeEditor({
       if (event.key === 'Enter') {
         event.preventDefault()
         event.stopPropagation()
-        onRun?.()
+        if (!event.repeat) onRun?.()
         return
       }
       if (compact) return
