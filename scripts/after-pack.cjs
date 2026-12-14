@@ -22,7 +22,14 @@ exports.default = async function afterPack(context) {
       'Release',
       'better_sqlite3.node'
     ),
-    path.join(process.cwd(), 'node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.node')
+    path.join(
+      process.cwd(),
+      'node_modules',
+      'better-sqlite3',
+      'build',
+      'Release',
+      'better_sqlite3.node'
+    )
   ]
 
   const src = candidates.find((file) => {

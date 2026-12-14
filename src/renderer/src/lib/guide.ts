@@ -136,7 +136,10 @@ $yesterday < $today`,
     )
   ]
 
-  content.push(paragraph('A sample orders table that lives with the Guide:'), csvEmbed(GUIDE_ORDERS_ID))
+  content.push(
+    paragraph('A sample orders table that lives with the Guide:'),
+    csvEmbed(GUIDE_ORDERS_ID)
+  )
 
   content.push(
     code(

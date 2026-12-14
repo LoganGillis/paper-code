@@ -99,7 +99,10 @@ export function CsvEditor({
     [onChange, rows]
   )
 
-  const commit = useCallback((next: string[][], record = true) => applyGrid(next, record), [applyGrid])
+  const commit = useCallback(
+    (next: string[][], record = true) => applyGrid(next, record),
+    [applyGrid]
+  )
 
   const undo = useCallback(() => {
     const prev = history.current.past.pop()
@@ -372,26 +375,22 @@ export function CsvEditor({
   }
 
   return (
-    <div
-      ref={rootRef}
-      className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
-      tabIndex={0}
-    >
+    <div ref={rootRef} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none" tabIndex={0}>
       {readOnly ? null : (
-      <div className="flex flex-wrap gap-1 border-b border-border/60 px-3 py-1.5">
-        <Button type="button" variant="ghost" size="sm" onClick={() => insertRow(bounds.r0)}>
-          Insert row
-        </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={deleteRows}>
-          Delete row
-        </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={() => insertColumn(bounds.c0)}>
-          Insert column
-        </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={deleteColumns}>
-          Delete column
-        </Button>
-      </div>
+        <div className="flex flex-wrap gap-1 border-b border-border/60 px-3 py-1.5">
+          <Button type="button" variant="ghost" size="sm" onClick={() => insertRow(bounds.r0)}>
+            Insert row
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={deleteRows}>
+            Delete row
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={() => insertColumn(bounds.c0)}>
+            Insert column
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={deleteColumns}>
+            Delete column
+          </Button>
+        </div>
       )}
       <ContextMenu>
         <ContextMenuTrigger asChild>
@@ -479,10 +478,7 @@ export function CsvEditor({
                           }}
                         >
                           <span
-                            className={cn(
-                              'block min-h-5 whitespace-nowrap',
-                              isEdit && 'invisible'
-                            )}
+                            className={cn('block min-h-5 whitespace-nowrap', isEdit && 'invisible')}
                           >
                             {cell}
                           </span>

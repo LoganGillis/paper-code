@@ -36,7 +36,9 @@ function resolveSqliteNativeBinding(): string {
     const pkgDir = dirname(require.resolve('better-sqlite3/package.json'))
     candidates.push(join(pkgDir, 'build', 'Release', file))
     if (pkgDir.includes('app.asar')) {
-      candidates.push(join(pkgDir.replace('app.asar', 'app.asar.unpacked'), 'build', 'Release', file))
+      candidates.push(
+        join(pkgDir.replace('app.asar', 'app.asar.unpacked'), 'build', 'Release', file)
+      )
     }
   } catch {
     // resolved below
