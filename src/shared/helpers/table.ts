@@ -1,44 +1,112 @@
 import { inspect } from 'node:util'
-import { parseCsv, serializeCsv } from '../csv'
+import { headerNames, parseCsv, serializeCsv } from '../csv'
 
 export type Row = Record<string, unknown>
 export type AggName = 'sum' | 'mean' | 'min' | 'max' | 'count' | 'first' | 'last' | 'median'
 export type AggSpec = Record<string, AggName | ((rows: Row[]) => unknown)>
 
+const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i
+const INDEX = /^(?:0|[1-9]\d*)$/
+const HEADER = Symbol('columns')
+
 export function coerceCell(value: string): unknown {
   const trimmed = value.trim()
   if (trimmed === '') return ''
-  if (trimmed === 'true') return true
-  if (trimmed === 'false') return false
+  const lower = trimmed.toLowerCase()
+  if (lower === 'true') return true
+  if (lower === 'false') return false
   if (trimmed === 'null') return null
-  if (/^[+-]?\d+$/.test(trimmed)) return Number(trimmed)
-  if (/^[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) return Number(trimmed)
-  return value
+  if (!NUMBER.test(trimmed)) return value
+  // IDs like 02134 and integers past 2^53 would lose digits as numbers.
+  if (/^[+-]?0\d/.test(trimmed)) return value
+  const number = Number(trimmed)
+  if (/^[+-]?\d+$/.test(trimmed) && !Number.isSafeInteger(number)) return value
+  return number
 }
 
 export function asNumber(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value
   if (typeof value === 'boolean') return value ? 1 : 0
-  if (typeof value === 'string' && value.trim() !== '') {
-    const n = Number(value)
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!NUMBER.test(trimmed)) return null
+    const n = Number(trimmed)
     return Number.isFinite(n) ? n : null
   }
   return null
 }
 
+function isBlank(value: unknown): boolean {
+  return value == null || value === ''
+}
+
+/** Dates and `$Date`s compare by their time. */
+function comparable(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null) return value
+  const valueOf = (value as { valueOf?: unknown }).valueOf
+  if (typeof valueOf !== 'function') return value
+  const primitive: unknown = valueOf.call(value)
+  return typeof primitive === 'number' ? primitive : value
+}
+
+function isDigits(text: string): boolean {
+  const code = text.charCodeAt(0)
+  return code >= 48 && code <= 57
+}
+
+/** Case-insensitive, with digit runs compared as numbers (`a2` before `a10`). No Intl. */
+function naturalCompare(a: string, b: string): number {
+  const left = a.toLowerCase()
+  const right = b.toLowerCase()
+  if (left === right) return 0
+  const xs = left.match(/\d+|\D+/g) ?? []
+  const ys = right.match(/\d+|\D+/g) ?? []
+  const length = Math.min(xs.length, ys.length)
+  for (let index = 0; index < length; index += 1) {
+    const x = xs[index]
+    const y = ys[index]
+    if (x === y) continue
+    if (isDigits(x) && isDigits(y)) {
+      const xn = x.replace(/^0+/, '')
+      const yn = y.replace(/^0+/, '')
+      if (xn.length !== yn.length) return xn.length - yn.length
+      if (xn !== yn) return xn < yn ? -1 : 1
+      continue
+    }
+    return x < y ? -1 : 1
+  }
+  return xs.length - ys.length
+}
+
+/** Blanks (`null`, `undefined`, `''`) sort after every value. */
 function compareValues(a: unknown, b: unknown): number {
-  if (a == null && b == null) return 0
-  if (a == null) return 1
-  if (b == null) return -1
-  const an = asNumber(a)
-  const bn = asNumber(b)
+  const aBlank = isBlank(a)
+  const bBlank = isBlank(b)
+  if (aBlank || bBlank) return aBlank === bBlank ? 0 : aBlank ? 1 : -1
+  const left = comparable(a)
+  const right = comparable(b)
+  const an = asNumber(left)
+  const bn = asNumber(right)
   if (an != null && bn != null) return an - bn
-  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' })
+  return naturalCompare(String(left), String(right))
+}
+
+function hasOwn(object: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(object, key)
+}
+
+/** Sets a cell; keys like `__proto__` or `toString` become own properties. */
+function put(row: Row, key: string, value: unknown): void {
+  if (key in Object.prototype) {
+    Object.defineProperty(row, key, { configurable: true, enumerable: true, writable: true, value })
+  } else {
+    row[key] = value
+  }
 }
 
 function pick(row: Row, columns: string[]): Row {
   const next: Row = {}
-  for (const column of columns) next[column] = row[column]
+  for (const column of columns) put(next, column, row[column])
   return next
 }
 
@@ -57,19 +125,21 @@ function applyAgg(
   if (how === 'sum') return nums.reduce((total, value) => total + value, 0)
   if (how === 'mean')
     return nums.length === 0 ? null : nums.reduce((total, value) => total + value, 0) / nums.length
-  if (how === 'min') {
-    if (nums.length > 0) return Math.min(...nums)
-    const values = rows.map((row) => row[column]).filter((value) => value != null && value !== '')
-    return values.length === 0
-      ? null
-      : values.reduce((best, value) => (compareValues(value, best) < 0 ? value : best))
-  }
-  if (how === 'max') {
-    if (nums.length > 0) return Math.max(...nums)
-    const values = rows.map((row) => row[column]).filter((value) => value != null && value !== '')
-    return values.length === 0
-      ? null
-      : values.reduce((best, value) => (compareValues(value, best) > 0 ? value : best))
+  if (how === 'min' || how === 'max') {
+    const sign = how === 'min' ? -1 : 1
+    // A loop, not Math.min(...nums): spreading a large column overflows the stack.
+    if (nums.length > 0) {
+      let best = nums[0]
+      for (const value of nums) if ((value - best) * sign > 0) best = value
+      return best
+    }
+    let best: unknown = null
+    for (const row of rows) {
+      const value = row[column]
+      if (isBlank(value)) continue
+      if (best === null || compareValues(value, best) * sign > 0) best = value
+    }
+    return best
   }
   if (nums.length === 0) return null
   const sorted = [...nums].sort((a, b) => a - b)
@@ -93,15 +163,16 @@ export class $Grouped {
   }
 
   agg(spec: AggSpec): $Table {
-    return $Table.fromRows(
+    return new $Table(
       this.groups.map((group) => {
         const row: Row = {}
-        for (const key of this.keys) row[key] = group[0]?.[key]
+        for (const key of this.keys) put(row, key, group[0]?.[key])
         for (const [column, how] of Object.entries(spec)) {
-          row[column] = applyAgg(group, column, how)
+          put(row, column, applyAgg(group, column, how))
         }
         return row
-      })
+      }),
+      [...this.keys, ...Object.keys(spec)]
     )
   }
 
@@ -120,13 +191,16 @@ export class $Grouped {
 
 export class $Table {
   readonly rows: Row[]
+  /** Known column order (the CSV header); keys found only on rows follow it. */
+  declare readonly [HEADER]: string[]
 
-  constructor(rows: Row[] = []) {
+  constructor(rows: Row[] = [], columns: string[] = []) {
     this.rows = rows
+    Object.defineProperty(this, HEADER, { value: columns })
     return new Proxy(this, {
       get(target, prop, receiver) {
-        if (prop === 'default') return target
-        if (typeof prop === 'string' && /^\d+$/.test(prop)) return target.rows[Number(prop)]
+        if (prop === 'default') return receiver
+        if (typeof prop === 'string' && INDEX.test(prop)) return target.rows[Number(prop)]
         return Reflect.get(target, prop, receiver)
       }
     })
@@ -140,15 +214,14 @@ export class $Table {
     const grid = parseCsv(text)
     if (grid.length === 0) return new $Table()
     const [header, ...body] = grid
-    const columns = header.map((name, index) => name.trim() || `col${index + 1}`)
+    const columns = headerNames(header)
     return new $Table(
       body.map((line) => {
         const row: Row = {}
-        columns.forEach((column, index) => {
-          row[column] = coerceCell(line[index] ?? '')
-        })
+        columns.forEach((column, index) => put(row, column, coerceCell(line[index] ?? '')))
         return row
-      })
+      }),
+      columns
     )
   }
 
@@ -157,7 +230,7 @@ export class $Table {
   }
 
   get columns(): string[] {
-    const seen = new Set<string>()
+    const seen = new Set<string>(this[HEADER])
     for (const row of this.rows) {
       for (const key of Object.keys(row)) seen.add(key)
     }
@@ -172,49 +245,60 @@ export class $Table {
     return this.rows[Symbol.iterator]()
   }
 
+  /** A table of these rows that keeps this table's column order. */
+  private derive(rows: Row[], columns: string[] = this[HEADER]): $Table {
+    return new $Table(rows, columns)
+  }
+
   head(count = 5): $Table {
-    return new $Table(this.rows.slice(0, count))
+    return this.derive(this.rows.slice(0, count))
   }
 
   tail(count = 5): $Table {
-    return new $Table(this.rows.slice(Math.max(0, this.length - count)))
+    return this.derive(this.rows.slice(Math.max(0, this.length - count)))
   }
 
   select(...columns: string[]): $Table {
-    return new $Table(this.rows.map((row) => pick(row, columns)))
+    return this.derive(
+      this.rows.map((row) => pick(row, columns)),
+      columns
+    )
   }
 
   drop(...columns: string[]): $Table {
     const remove = new Set(columns)
-    return new $Table(
+    return this.derive(
       this.rows.map((row) => {
         const next: Row = {}
         for (const [key, value] of Object.entries(row)) {
-          if (!remove.has(key)) next[key] = value
+          if (!remove.has(key)) put(next, key, value)
         }
         return next
-      })
+      }),
+      this[HEADER].filter((column) => !remove.has(column))
     )
   }
 
   rename(map: Record<string, string>): $Table {
-    return new $Table(
+    const renamed = (key: string): string => (hasOwn(map, key) ? map[key] : undefined) ?? key
+    return this.derive(
       this.rows.map((row) => {
         const next: Row = {}
-        for (const [key, value] of Object.entries(row)) next[map[key] ?? key] = value
+        for (const [key, value] of Object.entries(row)) put(next, renamed(key), value)
         return next
-      })
+      }),
+      this[HEADER].map(renamed)
     )
   }
 
   where(predicate: ((row: Row, index: number) => unknown) | Row | string, value?: unknown): $Table {
     if (typeof predicate === 'function') {
-      return new $Table(this.rows.filter((row, index) => Boolean(predicate(row, index))))
+      return this.derive(this.rows.filter((row, index) => Boolean(predicate(row, index))))
     }
     if (typeof predicate === 'string') {
-      return new $Table(this.rows.filter((row) => row[predicate] === value))
+      return this.derive(this.rows.filter((row) => row[predicate] === value))
     }
-    return new $Table(
+    return this.derive(
       this.rows.filter((row) =>
         Object.entries(predicate).every(([key, expected]) => row[key] === expected)
       )
@@ -224,10 +308,17 @@ export class $Table {
   sort(column: string | string[], direction: 'asc' | 'desc' = 'asc'): $Table {
     const columns = Array.isArray(column) ? column : [column]
     const sign = direction === 'desc' ? -1 : 1
-    return new $Table(
+    return this.derive(
       [...this.rows].sort((left, right) => {
         for (const key of columns) {
-          const cmp = compareValues(left[key], right[key])
+          const a = left[key]
+          const b = right[key]
+          // Blanks stay last in both directions.
+          if (isBlank(a) || isBlank(b)) {
+            if (isBlank(a) && isBlank(b)) continue
+            return isBlank(a) ? 1 : -1
+          }
+          const cmp = compareValues(a, b)
           if (cmp !== 0) return cmp * sign
         }
         return 0
@@ -235,6 +326,7 @@ export class $Table {
     )
   }
 
+  /** Distinct rows. With columns, one row per distinct combination, keeping only those columns. */
   unique(...columns: string[]): $Table {
     const keys = columns.length > 0 ? columns : this.columns
     const seen = new Set<string>()
@@ -245,28 +337,29 @@ export class $Table {
       seen.add(key)
       rows.push(columns.length > 0 ? pick(row, columns) : row)
     }
-    return new $Table(rows)
+    return this.derive(rows, columns.length > 0 ? columns : this[HEADER])
   }
 
   assign(computeds: Record<string, unknown | ((row: Row, index: number) => unknown)>): $Table {
-    return new $Table(
+    return this.derive(
       this.rows.map((row, index) => {
         const next = { ...row }
         for (const [column, value] of Object.entries(computeds)) {
-          next[column] = typeof value === 'function' ? value(row, index) : value
+          put(next, column, typeof value === 'function' ? value(row, index) : value)
         }
         return next
-      })
+      }),
+      [...this[HEADER], ...Object.keys(computeds)]
     )
   }
 
   fill(values: Record<string, unknown> | string, fallback?: unknown): $Table {
     const map = typeof values === 'string' ? { [values]: fallback } : values
-    return new $Table(
+    return this.derive(
       this.rows.map((row) => {
         const next = { ...row }
         for (const [column, value] of Object.entries(map)) {
-          if (next[column] == null || next[column] === '') next[column] = value
+          if (isBlank(next[column])) put(next, column, value)
         }
         return next
       })
@@ -275,9 +368,7 @@ export class $Table {
 
   dropNull(...columns: string[]): $Table {
     const keys = columns.length > 0 ? columns : this.columns
-    return new $Table(
-      this.rows.filter((row) => keys.every((key) => row[key] != null && row[key] !== ''))
-    )
+    return this.derive(this.rows.filter((row) => keys.every((key) => !isBlank(row[key]))))
   }
 
   sample(count: number): $Table {
@@ -289,7 +380,7 @@ export class $Table {
       copy[i] = copy[j] ?? copy[i]
       copy[j] = swap ?? copy[j]
     }
-    return new $Table(copy.slice(0, take))
+    return this.derive(copy.slice(0, take))
   }
 
   groupBy(...columns: string[]): $Grouped {
@@ -364,17 +455,23 @@ export class $Table {
         const merged: Row = { ...left }
         for (const [key, value] of Object.entries(right)) {
           if (key === rightKey) continue
-          merged[key in merged ? `${key}_right` : key] = value
+          put(merged, hasOwn(merged, key) ? `${key}_right` : key, value)
         }
         rows.push(merged)
       }
     }
-    return new $Table(rows)
+    const leftColumns = new Set(this[HEADER])
+    const rightColumns = (other[HEADER] ?? [])
+      .filter((key) => key !== rightKey)
+      .map((key) => (leftColumns.has(key) ? `${key}_right` : key))
+    return this.derive(rows, [...this[HEADER], ...rightColumns])
   }
 
   concat(other: $Table | Iterable<Row>): $Table {
-    const extra = other instanceof $Table ? other.rows : Array.from(other)
-    return new $Table([...this.rows, ...extra])
+    if (other instanceof $Table) {
+      return this.derive([...this.rows, ...other.rows], [...this[HEADER], ...other[HEADER]])
+    }
+    return this.derive([...this.rows, ...Array.from(other)])
   }
 
   toObjects(): Row[] {
