@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { MAX_PAGE_FILE_BYTES } from './file-limits'
 import {
+  planClipboardPage,
   IMPORT_EXTENSIONS,
   importKind,
   importSummary,
@@ -143,5 +144,25 @@ describe('importSummary', () => {
     expect(importSummary(1, 2)).toBe('Imported 1 page. Skipped 2 files.')
     expect(importSummary(0, 1)).toBe('Nothing imported. Skipped 1 file.')
     expect(importSummary(0, 0)).toBe('Nothing to import.')
+  })
+})
+
+describe('planClipboardPage', () => {
+  it('reads JSON, tables, Markdown, and plain text', () => {
+    expect(planClipboardPage('{"a": 1}')).toMatchObject({ type: 'json', json: true })
+    expect(planClipboardPage('a,b\n1,2\n')).toMatchObject({ type: 'csv', content: 'a,b\n1,2\n' })
+    expect(planClipboardPage('a\tb\n1\t2')).toMatchObject({ type: 'csv', content: 'a,b\n1,2\n' })
+    const md = planClipboardPage('# Plan\n\n- one\n- two')
+    expect(md?.type).toBe('markdown')
+    expect(md?.title).toBe('Plan')
+    expect(md?.content).toContain('bulletList')
+    const text = planClipboardPage('Dear Sam,\nSee you at noon.')
+    expect(text?.title).toBe('Dear Sam,')
+    expect(text?.content).toContain('hardBreak')
+  })
+
+  it('returns null for an empty clipboard and keeps broken JSON as text', () => {
+    expect(planClipboardPage('  \n ')).toBeNull()
+    expect(planClipboardPage('{ not json')?.type).toBe('markdown')
   })
 })

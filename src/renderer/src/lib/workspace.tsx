@@ -32,6 +32,42 @@ import {
   parseBlockPageId,
   writeRunBlock
 } from '@/lib/run-block'
+import { flushPage } from '@/lib/page-panes'
+import { findFolder } from '@/lib/move-targets'
+import { PAGE_TYPE_NAMES } from '@/lib/page-info'
+import { reportImport } from '@/lib/import-files'
+import { convertPageContent } from '@shared/page-convert'
+import { planClipboardPage, planImport, type SkippedFile } from '@shared/import-files'
+import type { PickedFiles } from '@shared/api'
+
+/** Page tooling: each tree change returns what it made or moved, so it can be undone. */
+export type WorkspaceTools = {
+  /** Closes these tabs at once; the desk stays. */
+  closeTabs: (pageIds: string[]) => void
+  /** Saves open edits, then makes a copy as `to` next to the page and opens it. */
+  convertPage: (id: string, to: PageType) => Promise<Page | null>
+  movePageTo: (
+    id: string,
+    folderId: string | null
+  ) => Promise<{ id: string; from: string | null; to: string | null } | null>
+  moveFolderTo: (
+    id: string,
+    parentId: string | null
+  ) => Promise<{ id: string; from: string | null; to: string | null } | null>
+  /** Makes pages from read files in a space (and folder), then says what was skipped and why. */
+  importFiles: (
+    spaceId: string,
+    folderId: string | null | undefined,
+    picked: PickedFiles
+  ) => Promise<{ created: Page[]; skipped: SkippedFile[] }>
+  /** Asks for files, then imports them. Null when the dialog is cancelled. */
+  importFromDialog: (
+    spaceId: string,
+    folderId?: string | null
+  ) => Promise<{ created: Page[]; skipped: SkippedFile[] } | null>
+  /** A new page from the clipboard, its type read from the text. */
+  createPageFromClipboard: (spaceId: string, options?: SelectPageOptions) => Promise<Page | null>
+}
 
 export type SelectPageOptions = {
   newTab?: boolean
@@ -174,6 +210,7 @@ type WorkspaceContextValue = {
   deleteSpace: (id: string) => Promise<void>
   deleteFolder: (id: string) => Promise<void>
   deletePage: (id: string) => Promise<void>
+  tools: WorkspaceTools
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
@@ -1390,6 +1427,216 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
     [refreshTree]
   )
 
+  const closeTabs = useCallback(
+    (ids: string[]) => {
+      const drop = new Set(ids.filter((id) => !isDeskPageId(id)))
+      if (drop.size === 0) return
+      const current = tabsRef.current
+      const host =
+        spaceIdRef.current ?? current.find((tab) => !isDeskPageId(tab.pageId))?.spaceId ?? ''
+      const nextTabs = pinDesk(
+        current.filter((tab) => !drop.has(tab.pageId)),
+        host
+      )
+      commitTabs(nextTabs)
+      dropPages([...drop])
+      const viewing = pageRef.current?.id
+      const besideId = besideRef.current?.pageId
+      if (besideId && (drop.has(besideId) || (viewing && drop.has(viewing)))) commitBeside(null)
+      if (!viewing || !drop.has(viewing)) return
+      const fallback = nextTabs.find((tab) => !isDeskPageId(tab.pageId))
+      if (!fallback) {
+        openDesk()
+        return
+      }
+      void openPage(fallback.pageId, fallback.spaceId).catch((cause: unknown) => {
+        showError(errorText(cause, 'Could not open the page'))
+        openDesk()
+      })
+    },
+    [commitBeside, commitTabs, dropPages, openDesk, openPage]
+  )
+
+  const convertPage = useCallback(
+    async (id: string, to: PageType): Promise<Page | null> => {
+      try {
+        await flushPage(id)
+        await writes.current.get(id)
+      } catch {
+        // The failed save has already said why.
+        return null
+      }
+      let copy: Page
+      try {
+        if (isGuideDataPageId(id)) {
+          const host = hostSpace()
+          const source = buildGuideDataPages(host).find((item) => item.id === id)
+          if (!source) throw new Error('This page is no longer there.')
+          copy = await api.pages.create({
+            spaceId: host,
+            folderId: null,
+            type: to,
+            title: `${source.title} copy`,
+            content: convertPageContent(source.type, to, source.content)
+          })
+        } else {
+          copy = await api.pages.convert({ id, to })
+        }
+      } catch (cause) {
+        showError(errorText(cause, 'Could not convert the page'))
+        return null
+      }
+      clearError()
+      await refreshTree(copy.spaceId)
+      await selectPage(copy.id, copy.spaceId)
+      return copy
+    },
+    [hostSpace, refreshTree, selectPage]
+  )
+
+  const movePageTo = useCallback(
+    async (id: string, folderId: string | null) => {
+      const space = spaceOfPage(treesRef.current, id) ?? pagesByIdRef.current[id]?.spaceId
+      const from =
+        collectPages(treesRef.current).find((hit) => hit.page.id === id)?.page.folderId ??
+        pagesByIdRef.current[id]?.folderId ??
+        null
+      try {
+        await api.pages.move({ id, folderId })
+      } catch (cause) {
+        showError(errorText(cause, 'Could not move the page'))
+        return null
+      }
+      clearError()
+      if (space) await refreshTree(space)
+      if (pagesByIdRef.current[id]) patchPage(id, { folderId })
+      return { id, from, to: folderId }
+    },
+    [patchPage, refreshTree]
+  )
+
+  const moveFolderTo = useCallback(
+    async (id: string, parentId: string | null) => {
+      const space = spaceOfFolder(treesRef.current, id)
+      const from = space ? (findFolder(treesRef.current[space], id)?.parentId ?? null) : null
+      try {
+        await api.folders.move({ id, parentId })
+      } catch (cause) {
+        showError(errorText(cause, 'Could not move the folder'))
+        return null
+      }
+      clearError()
+      if (space) await refreshTree(space)
+      return { id, from, to: parentId }
+    },
+    [refreshTree]
+  )
+
+  const importFiles = useCallback(
+    async (nextSpaceId: string, folderId: string | null | undefined, picked: PickedFiles) => {
+      const target = folderId !== undefined ? folderId : folderHere(nextSpaceId)
+      const created: Page[] = []
+      const skipped: SkippedFile[] = [...picked.skipped]
+      for (const file of picked.files) {
+        const plan = planImport({ name: file.name, text: file.content })
+        if (!plan.ok) {
+          skipped.push({ name: file.name, reason: plan.reason })
+          continue
+        }
+        let content: string | null = plan.page.content
+        if (plan.page.json) content = await jsonFileContent(content, preview)
+        if (content == null) {
+          skipped.push({ name: file.name, reason: 'Cancelled.' })
+          continue
+        }
+        try {
+          created.push(
+            await api.pages.create({
+              spaceId: nextSpaceId,
+              folderId: target,
+              type: plan.page.type,
+              title: plan.page.title,
+              content
+            })
+          )
+        } catch (cause) {
+          skipped.push({ name: file.name, reason: errorText(cause, 'Could not be saved.') })
+        }
+      }
+      if (created.length > 0) {
+        await refreshTree(nextSpaceId)
+        openSpace(nextSpaceId)
+        await selectPage(created[0].id, nextSpaceId)
+      }
+      reportImport(created.length, skipped)
+      return { created, skipped }
+    },
+    [folderHere, openSpace, preview, refreshTree, selectPage]
+  )
+
+  const importFromDialog = useCallback(
+    async (nextSpaceId: string, folderId?: string | null) => {
+      let picked: PickedFiles | null
+      try {
+        picked = await api.app.pickFiles()
+      } catch (cause) {
+        showError(errorText(cause, 'Could not read the files'))
+        return null
+      }
+      if (!picked) return null
+      return importFiles(nextSpaceId, folderId, picked)
+    },
+    [importFiles]
+  )
+
+  const createPageFromClipboard = useCallback(
+    async (nextSpaceId: string, options?: SelectPageOptions): Promise<Page | null> => {
+      let raw: string
+      try {
+        raw = await navigator.clipboard.readText()
+      } catch (cause) {
+        showError(errorText(cause, 'Could not read the clipboard'))
+        return null
+      }
+      const plan = planClipboardPage(raw)
+      if (!plan) {
+        showError('The clipboard is empty.')
+        return null
+      }
+      const content = plan.json ? await jsonFileContent(plan.content, preview) : plan.content
+      if (content == null) return null
+      const created = await createPage(nextSpaceId, plan.type, plan.title, content, options)
+      if (!created) return null
+      clearError()
+      showUndo(`Made a ${PAGE_TYPE_NAMES[plan.type]} page from the clipboard`, () =>
+        deletePage(created.id)
+      )
+      return created
+    },
+    [createPage, deletePage, preview]
+  )
+
+  const tools = useMemo<WorkspaceTools>(
+    () => ({
+      closeTabs,
+      convertPage,
+      movePageTo,
+      moveFolderTo,
+      importFiles,
+      importFromDialog,
+      createPageFromClipboard
+    }),
+    [
+      closeTabs,
+      convertPage,
+      createPageFromClipboard,
+      importFiles,
+      importFromDialog,
+      moveFolderTo,
+      movePageTo
+    ]
+  )
+
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       ready,
@@ -1457,7 +1704,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       deletePage,
       runningPageIds,
       setPageRunning,
-      preserveEditorFocus
+      preserveEditorFocus,
+      tools
     }),
     [
       activeFolderId,
@@ -1524,7 +1772,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       purgePage,
       pinnedTabIds,
       togglePinTab,
-      unarchivePage
+      unarchivePage,
+      tools
     ]
   )
 

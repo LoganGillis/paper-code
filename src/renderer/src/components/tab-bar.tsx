@@ -1,11 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
-import { House, Pin, Plus, X } from 'lucide-react'
+import { Columns2, House, Pin, PinOff, Plus, X } from 'lucide-react'
 import type { Page, PageSummary, SpaceTree } from '@shared/api'
 import { defaultPageTitle, displayTitle } from '@shared/titles'
 import { IconBadge } from '@/components/icon-picker'
 import { NewMenuItems } from '@/components/new-menu-items'
 import { TypeBadge } from '@/components/type-badge'
 import { Spinner } from '@/components/ui/spinner'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
+import { PageToolItems } from '@/components/page-tool-items'
+import { tabsToClose, type TabCloseKind } from '@/lib/palette'
+import { toolPage, virtualKind } from '@/lib/page-tools'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -37,8 +47,7 @@ export function TabBar(): React.JSX.Element {
     spaceId,
     spaces,
     openDesk,
-    pinnedTabIds,
-    togglePinTab
+    pinnedTabIds
   } = useWorkspace()
 
   const lastClose = useRef(0)
@@ -118,123 +127,128 @@ export function TabBar(): React.JSX.Element {
           <span key={tab.pageId} className="flex items-center">
             {index === 1 ? <span className="mx-1 h-4 w-px bg-border/70" aria-hidden /> : null}
             {split ? (
-              <div
-                className="app-no-drag group flex h-7 max-w-[320px] items-center rounded-md bg-paper text-foreground shadow-sm"
-                onAuxClick={(event) => {
-                  if (event.button !== 1) return
-                  event.preventDefault()
-                  event.stopPropagation()
-                  closeTab(tab.pageId)
-                }}
-              >
-                <button
-                  type="button"
-                  aria-label={displayTitle(summary?.title ?? 'Untitled')}
-                  className={cn(
-                    'flex min-w-0 items-center gap-1.5 py-0.5 pr-1.5 pl-2 text-[13px]',
-                    paneFocus !== 'main' && 'opacity-50'
-                  )}
-                  onClick={() => setPaneFocus('main')}
+              <TabMenu pageId={tab.pageId} spaceId={tab.spaceId} summary={summary} current>
+                <div
+                  className="app-no-drag group flex h-7 max-w-[320px] items-center rounded-md bg-paper text-foreground shadow-sm"
+                  onAuxClick={(event) => {
+                    if (event.button !== 1) return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    closeTab(tab.pageId)
+                  }}
                 >
-                  <TabGlyph summary={summary} running={runningPageIds.includes(tab.pageId)} />
-                  <span className="truncate">{displayTitle(summary?.title ?? 'Untitled')}</span>
-                </button>
-                <span className="h-3.5 w-px shrink-0 bg-border/80" aria-hidden />
-                <button
-                  type="button"
-                  aria-label={`${displayTitle(besideSummary?.title ?? 'Untitled')} beside`}
-                  className={cn(
-                    'flex min-w-0 items-center gap-1.5 py-0.5 pr-1 pl-1.5 text-[13px]',
-                    paneFocus !== 'beside' && 'opacity-50'
-                  )}
-                  onClick={() => setPaneFocus('beside')}
-                >
-                  <TabGlyph
-                    summary={besideSummary}
-                    running={runningPageIds.includes(beside.pageId)}
-                  />
-                  <span className="truncate">
-                    {displayTitle(besideSummary?.title ?? 'Untitled')}
-                  </span>
-                </button>
-                <span className="relative mr-1.5 flex size-4 shrink-0 items-center justify-center">
-                  <span
-                    role="button"
-                    tabIndex={-1}
-                    aria-label="Close tab"
-                    className="flex size-4 items-center justify-center rounded-sm text-muted-foreground opacity-40 transition-opacity duration-150 hover:bg-accent hover:text-foreground group-hover:opacity-100"
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      closeTab(tab.pageId)
-                    }}
+                  <button
+                    type="button"
+                    aria-label={displayTitle(summary?.title ?? 'Untitled')}
+                    className={cn(
+                      'flex min-w-0 items-center gap-1.5 py-0.5 pr-1.5 pl-2 text-[13px]',
+                      paneFocus !== 'main' && 'opacity-50'
+                    )}
+                    onClick={() => setPaneFocus('main')}
                   >
-                    <X className="size-3" />
-                  </span>
-                </span>
-              </div>
-            ) : (
-              <button
-                type="button"
-                aria-label={pinned ? 'Desk' : displayTitle(summary?.title ?? 'Untitled')}
-                className={cn(
-                  'app-no-drag group flex h-7 items-center rounded-md transition-colors duration-150',
-                  pinned ? 'w-7 justify-center' : 'max-w-[200px] gap-1.5 px-2 text-[13px]',
-                  pinned
-                    ? isMain
-                      ? 'text-foreground'
-                      : 'text-ink-soft hover:text-foreground'
-                    : isMain
-                      ? 'bg-paper text-foreground shadow-sm'
-                      : 'text-muted-foreground hover:bg-paper/80 hover:text-foreground'
-                )}
-                onClick={() => {
-                  setPaneFocus('main')
-                  void selectPage(tab.pageId, tab.spaceId)
-                }}
-                onAuxClick={(event) => {
-                  if (event.button !== 1 || pinned) return
-                  event.preventDefault()
-                  event.stopPropagation()
-                  closeTab(tab.pageId)
-                }}
-                onContextMenu={(event) => {
-                  if (pinned) return
-                  event.preventDefault()
-                  togglePinTab(tab.pageId)
-                }}
-              >
-                {pinned ? (
-                  <House className="size-4" strokeWidth={1.75} />
-                ) : (
-                  <>
                     <TabGlyph summary={summary} running={runningPageIds.includes(tab.pageId)} />
-                    {isUserPinned ? (
-                      <Pin className="size-3 shrink-0 text-muted-foreground" strokeWidth={2} />
-                    ) : null}
                     <span className="truncate">{displayTitle(summary?.title ?? 'Untitled')}</span>
-                    <span className="relative flex size-4 shrink-0 items-center justify-center">
-                      {summary ? (
-                        <TypeBadge
-                          type={summary.type}
-                          className="pointer-events-none transition-opacity duration-150 group-hover:opacity-0"
-                        />
-                      ) : null}
-                      <span
-                        role="button"
-                        tabIndex={-1}
-                        aria-label="Close tab"
-                        className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-sm opacity-0 transition-opacity duration-150 hover:bg-accent group-hover:pointer-events-auto group-hover:opacity-100"
-                        onClick={(event) => {
-                          event.stopPropagation()
-                          closeTab(tab.pageId)
-                        }}
-                      >
-                        <X className="size-3" />
-                      </span>
+                  </button>
+                  <span className="h-3.5 w-px shrink-0 bg-border/80" aria-hidden />
+                  <button
+                    type="button"
+                    aria-label={`${displayTitle(besideSummary?.title ?? 'Untitled')} beside`}
+                    className={cn(
+                      'flex min-w-0 items-center gap-1.5 py-0.5 pr-1 pl-1.5 text-[13px]',
+                      paneFocus !== 'beside' && 'opacity-50'
+                    )}
+                    onClick={() => setPaneFocus('beside')}
+                  >
+                    <TabGlyph
+                      summary={besideSummary}
+                      running={runningPageIds.includes(beside.pageId)}
+                    />
+                    <span className="truncate">
+                      {displayTitle(besideSummary?.title ?? 'Untitled')}
                     </span>
-                  </>
-                )}
-              </button>
+                  </button>
+                  <span className="relative mr-1.5 flex size-4 shrink-0 items-center justify-center">
+                    <span
+                      role="button"
+                      tabIndex={-1}
+                      aria-label="Close tab"
+                      className="flex size-4 items-center justify-center rounded-sm text-muted-foreground opacity-40 transition-opacity duration-150 hover:bg-accent hover:text-foreground group-hover:opacity-100"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        closeTab(tab.pageId)
+                      }}
+                    >
+                      <X className="size-3" />
+                    </span>
+                  </span>
+                </div>
+              </TabMenu>
+            ) : (
+              <TabMenu
+                pageId={tab.pageId}
+                spaceId={tab.spaceId}
+                summary={summary}
+                current={isMain}
+                disabled={pinned}
+              >
+                <button
+                  type="button"
+                  aria-label={pinned ? 'Desk' : displayTitle(summary?.title ?? 'Untitled')}
+                  className={cn(
+                    'app-no-drag group flex h-7 items-center rounded-md transition-colors duration-150',
+                    pinned ? 'w-7 justify-center' : 'max-w-[200px] gap-1.5 px-2 text-[13px]',
+                    pinned
+                      ? isMain
+                        ? 'text-foreground'
+                        : 'text-ink-soft hover:text-foreground'
+                      : isMain
+                        ? 'bg-paper text-foreground shadow-sm'
+                        : 'text-muted-foreground hover:bg-paper/80 hover:text-foreground'
+                  )}
+                  onClick={() => {
+                    setPaneFocus('main')
+                    void selectPage(tab.pageId, tab.spaceId)
+                  }}
+                  onAuxClick={(event) => {
+                    if (event.button !== 1 || pinned) return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    closeTab(tab.pageId)
+                  }}
+                >
+                  {pinned ? (
+                    <House className="size-4" strokeWidth={1.75} />
+                  ) : (
+                    <>
+                      <TabGlyph summary={summary} running={runningPageIds.includes(tab.pageId)} />
+                      {isUserPinned ? (
+                        <Pin className="size-3 shrink-0 text-muted-foreground" strokeWidth={2} />
+                      ) : null}
+                      <span className="truncate">{displayTitle(summary?.title ?? 'Untitled')}</span>
+                      <span className="relative flex size-4 shrink-0 items-center justify-center">
+                        {summary ? (
+                          <TypeBadge
+                            type={summary.type}
+                            className="pointer-events-none transition-opacity duration-150 group-hover:opacity-0"
+                          />
+                        ) : null}
+                        <span
+                          role="button"
+                          tabIndex={-1}
+                          aria-label="Close tab"
+                          className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-sm opacity-0 transition-opacity duration-150 hover:bg-accent group-hover:pointer-events-auto group-hover:opacity-100"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            closeTab(tab.pageId)
+                          }}
+                        >
+                          <X className="size-3" />
+                        </span>
+                      </span>
+                    </>
+                  )}
+                </button>
+              </TabMenu>
             )}
           </span>
         )
@@ -265,10 +279,86 @@ export function TabBar(): React.JSX.Element {
               const host = spaceId ?? spaces[0]?.id
               if (host) void importCsv(host, { newTab: true })
             }}
+            target={
+              (spaceId ?? spaces[0]?.id)
+                ? { spaceId: spaceId ?? spaces[0].id, newTab: true }
+                : undefined
+            }
           />
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
+  )
+}
+
+/** A tab's right-click menu: pin, close in bulk, then the page's own tools. */
+function TabMenu({
+  pageId,
+  spaceId,
+  summary,
+  current,
+  disabled,
+  children
+}: {
+  pageId: string
+  spaceId: string
+  summary: PageSummary | undefined
+  current: boolean
+  disabled?: boolean
+  children: React.ReactNode
+}): React.JSX.Element {
+  const { tabs, pinnedTabIds, togglePinTab, closeTab, openBeside, beside, tools } = useWorkspace()
+  if (disabled) return <>{children}</>
+  const pinnedTab = pinnedTabIds.includes(pageId)
+  const closing = (kind: TabCloseKind): string[] => tabsToClose(tabs, pageId, kind, pinnedTabIds)
+  const canBeside = !current && !beside && virtualKind(pageId) === null
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+      <ContextMenuContent className="min-w-52">
+        <ContextMenuItem onSelect={() => togglePinTab(pageId)}>
+          {pinnedTab ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
+          {pinnedTab ? 'Unpin tab' : 'Pin tab'}
+        </ContextMenuItem>
+        {canBeside ? (
+          <ContextMenuItem onSelect={() => void openBeside(pageId, spaceId)}>
+            <Columns2 className="size-3.5" />
+            Open beside
+          </ContextMenuItem>
+        ) : null}
+        <ContextMenuSeparator />
+        <ContextMenuItem onSelect={() => closeTab(pageId)}>
+          <X className="size-3.5" />
+          Close tab
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={closing('others').length === 0}
+          onSelect={() => tools.closeTabs(closing('others'))}
+        >
+          Close other tabs
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={closing('right').length === 0}
+          onSelect={() => tools.closeTabs(closing('right'))}
+        >
+          Close tabs to the right
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={closing('all').length === 0}
+          onSelect={() => tools.closeTabs(closing('all'))}
+        >
+          Close all tabs
+        </ContextMenuItem>
+        {summary ? (
+          <PageToolItems
+            menu="context"
+            page={toolPage(summary, spaceId)}
+            options={{ place: 'tab', current }}
+            separated
+          />
+        ) : null}
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }
 

@@ -4,6 +4,7 @@ import { ConfirmProvider } from '@/components/confirm-dialog'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { JsonPreviewProvider } from '@/components/json-preview-dialog'
 import { PageView } from '@/components/page-view'
+import { PageToolDialogs } from '@/components/page-tool-dialogs'
 import { SavedFlashProvider } from '@/components/saved-flash'
 import { Sidebar } from '@/components/sidebar'
 import { TabBar } from '@/components/tab-bar'
@@ -40,6 +41,7 @@ function Shell(): React.JSX.Element {
           <PageView />
         </div>
       </main>
+      <PageToolDialogs />
     </div>
   )
 }

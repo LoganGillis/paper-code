@@ -49,6 +49,8 @@ import { dragFromSpace, readTreeDrop, writeTreeDrag } from '@/lib/tree-drag'
 import { wantsNewTab } from '@/lib/platform'
 import { useWorkspace } from '@/lib/workspace'
 import { EmptyState } from '@/components/empty-state'
+import { FolderToolItems, SidebarPageTools, SpaceToolItems } from '@/components/tree-tool-items'
+import { nativeFormat, pageAs } from '@shared/page-formats'
 
 function copyText(value: string): void {
   navigator.clipboard
@@ -59,7 +61,7 @@ function copyText(value: string): void {
 function copyPage(id: string): void {
   void api.pages
     .get({ id })
-    .then((full) => copyText(full.content))
+    .then((full) => copyText(pageAs(full.type, full.content, nativeFormat(full.type).id)))
     .catch((cause) => showError(errorText(cause, 'Could not copy the page')))
 }
 
@@ -207,6 +209,7 @@ function PageRow({
                 className="opacity-100"
                 onDuplicate={() => void duplicatePage(page.id)}
                 onCopy={() => copyPage(page.id)}
+                extra={<SidebarPageTools menu="dropdown" page={page} spaceId={spaceId} />}
                 onArchive={
                   page.archived || page.deletedAt ? undefined : () => void archivePage(page.id)
                 }
@@ -250,6 +253,7 @@ function PageRow({
           <Copy className="size-3.5" />
           Copy
         </ContextMenuItem>
+        <SidebarPageTools menu="context" page={page} spaceId={spaceId} />
         <ContextMenuSeparator />
         {page.deletedAt ? (
           <ContextMenuItem onSelect={() => void restorePage(page.id)}>Restore</ContextMenuItem>
@@ -316,7 +320,7 @@ function FolderRow({
   const active = activeFolderId === folder.id
 
   return (
-    <div className={cn('flex flex-col', open && 'gap-1')}>
+    <div className={cn('flex flex-col', open && 'gap-1')} data-folder-id={folder.id}>
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
@@ -380,6 +384,7 @@ function FolderRow({
                   className="opacity-100"
                   onDuplicate={() => void duplicateFolder(folder.id)}
                   onCopy={() => copyText(folder.name)}
+                  extra={<FolderToolItems menu="dropdown" folder={folder} spaceId={spaceId} />}
                   onDelete={() => void removeFolder()}
                   deleteHint={lockedInside ? lockHint('delete') : undefined}
                 />
@@ -402,6 +407,7 @@ function FolderRow({
                 onPasteJson={() => void pasteJsonFromClipboard(spaceId, into)}
                 onOpenFile={() => void importCsv(spaceId, into)}
                 onNewFolder={() => void createFolder(spaceId, 'Untitled folder', folder.id)}
+                target={{ spaceId, folderId: folder.id }}
               />
             </ContextMenuSubContent>
           </ContextMenuSub>
@@ -414,6 +420,7 @@ function FolderRow({
             <Copy className="size-3.5" />
             Copy
           </ContextMenuItem>
+          <FolderToolItems menu="context" folder={folder} spaceId={spaceId} />
           <ContextMenuSeparator />
           <ContextMenuItem
             className="text-destructive focus:text-destructive"
@@ -587,6 +594,7 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
                   onPasteJson={() => void pasteJsonFromClipboard(tree.space.id)}
                   onOpenFile={() => void importCsv(tree.space.id)}
                   onNewFolder={() => void createFolder(tree.space.id, 'Untitled folder')}
+                  target={{ spaceId: tree.space.id }}
                 />
               </DropdownMenuContent>
             </DropdownMenu>
@@ -606,6 +614,7 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
             onPasteJson={() => void pasteJsonFromClipboard(tree.space.id)}
             onOpenFile={() => void importCsv(tree.space.id)}
             onNewFolder={() => void createFolder(tree.space.id, 'Untitled folder')}
+            target={{ spaceId: tree.space.id }}
           />
           <ContextMenuSeparator />
           <ContextMenuItem onSelect={() => setSecretsOpen(true)}>
@@ -616,6 +625,7 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
             Export space
           </ContextMenuItem>
           <ContextMenuItem onSelect={() => void importSpace()}>Import space</ContextMenuItem>
+          <SpaceToolItems menu="context" tree={tree} />
           <ContextMenuSeparator />
           <ContextMenuItem onSelect={() => void duplicateSpace(tree.space.id)}>
             <CopyPlus className="size-3.5" />

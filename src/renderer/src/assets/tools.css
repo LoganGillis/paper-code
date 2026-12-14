@@ -1,1 +1,77 @@
 /* Page menus, the command palette, and the CSV and JSON toolbars. */
+
+/* Page tools: info facts, the shortcuts sheet, the sidebar file drop. */
+.tools-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.45rem 1.25rem;
+  font-size: 13px;
+}
+
+.tools-facts dt {
+  color: var(--muted-foreground);
+}
+
+.tools-facts dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+}
+
+.tools-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 1.25rem 2rem;
+}
+
+.tools-shortcuts h3 {
+  margin-bottom: 0.4rem;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+.tools-shortcuts dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 0.4rem 1rem;
+  font-size: 13px;
+}
+
+.tools-shortcuts dd {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.35rem;
+}
+
+.tools-file-drop {
+  border-radius: 0.5rem;
+  outline: 1.5px dashed transparent;
+  outline-offset: -2px;
+  transition: outline-color 150ms ease, background-color 150ms ease;
+}
+
+.tools-file-drop[data-dropping] {
+  outline-color: color-mix(in oklch, var(--foreground) 35%, transparent);
+  background-color: color-mix(in oklch, var(--foreground) 4%, transparent);
+}
+
+.tools-palette-hint {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  border-top: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
+  padding: 0.45rem 0.75rem;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.tools-palette-hint span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}

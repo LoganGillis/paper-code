@@ -1,5 +1,6 @@
 import type { PageType } from './api'
-import { looksLikeCsv, parseClipboardGrid, serializeCsv } from './csv'
+import { clipboardToCsv, looksLikeCsv, parseClipboardGrid, serializeCsv } from './csv'
+import { jsonErrorAt } from './json-text'
 import { MAX_PAGE_FILE_BYTES, tooLargeReason } from './file-limits'
 import { markdownToDoc } from './markdown-transfer'
 import { PAGE_TYPES } from './page-types'
@@ -133,4 +134,34 @@ export function importSummary(imported: number, skipped: number): string {
   if (imported === 0 && skipped === 0) return 'Nothing to import.'
   if (imported === 0) return `Nothing imported. Skipped ${files}.`
   return skipped === 0 ? `Imported ${pages}.` : `Imported ${pages}. Skipped ${files}.`
+}
+
+const MARKDOWN_HINT = /^(#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s|```|\|.+\|\s*$|- \[[ xX]\]\s)/m
+
+function clipboardTitle(text: string): string {
+  const line = text.split(/\r?\n/).find((item) => item.trim()) ?? ''
+  const plain = line
+    .replace(/^#{1,6}\s+|^[-*+>]\s+|^\d+[.)]\s+/, '')
+    .replace(/[*_`[\]]/g, '')
+    .trim()
+  if (!plain) return PAGE_TYPES.markdown.defaultTitle
+  return plain.length > 60 ? `${plain.slice(0, 60).trimEnd()}…` : plain
+}
+
+/**
+ * The page clipboard text becomes: JSON when it parses, a table when it looks like one, else a
+ * Markdown page (Markdown syntax read as such, plain text kept line for line). Null when empty.
+ */
+export function planClipboardPage(raw: string): ImportedPage | null {
+  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw
+  if (!text.trim()) return null
+  const trimmed = text.trim()
+  if (/^[[{]/.test(trimmed) && !jsonErrorAt(trimmed)) {
+    return { title: PAGE_TYPES.json.defaultTitle, type: 'json', content: text, json: true }
+  }
+  if (looksLikeCsv(text)) {
+    return { title: PAGE_TYPES.csv.defaultTitle, type: 'csv', content: clipboardToCsv(text) }
+  }
+  const content = MARKDOWN_HINT.test(text) ? markdownToDoc(text) : textToDoc(text)
+  return { title: clipboardTitle(text), type: 'markdown', content }
 }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Archive, BookOpen, Plus, Search, Settings, Trash2 } from 'lucide-react'
 import { SpaceSection } from '@/components/file-tree'
 import { SearchDialog } from '@/components/search-dialog'
+import { FileDropTarget } from '@/components/tree-tool-items'
 import { SettingsDialog } from '@/components/settings-dialog'
 import { Button } from '@/components/ui/button'
 import {
@@ -88,7 +89,11 @@ export function Sidebar(): React.JSX.Element {
             </div>
           ) : (
             spaces.map((space) =>
-              trees[space.id] ? <SpaceSection key={space.id} tree={trees[space.id]} /> : null
+              trees[space.id] ? (
+                <FileDropTarget key={space.id} spaceId={space.id}>
+                  <SpaceSection tree={trees[space.id]} />
+                </FileDropTarget>
+              ) : null
             )
           )}
         </div>
@@ -197,7 +202,11 @@ export function Sidebar(): React.JSX.Element {
         </DialogContent>
       </Dialog>
 
-      <SearchDialog open={searchOpen} onOpenChange={setSearchOpen} />
+      <SearchDialog
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
     </aside>
   )

@@ -79,3 +79,16 @@ export function filterMoveTargets(targets: MoveTarget[], query: string): MoveTar
 export function firstMoveTarget(targets: MoveTarget[]): number {
   return targets.findIndex((target) => !target.disabled)
 }
+
+/** A folder anywhere in a space's tree. */
+export function findFolder(tree: SpaceTree | undefined, id: string): FolderNode | undefined {
+  const walk = (folders: FolderNode[]): FolderNode | undefined => {
+    for (const folder of folders) {
+      if (folder.id === id) return folder
+      const nested = walk(folder.folders)
+      if (nested) return nested
+    }
+    return undefined
+  }
+  return tree ? walk(tree.folders) : undefined
+}
