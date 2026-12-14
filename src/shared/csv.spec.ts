@@ -5,6 +5,7 @@ import {
   looksLikeCsv,
   parseClipboardGrid,
   parseCsv,
+  parseCsvGrid,
   serializeCsv
 } from './csv'
 
@@ -143,5 +144,23 @@ describe('clipboardToCsv', () => {
     const csv = clipboardToCsv('\n\n  name\tqty \n pen\t2\n\n')
     expect(csv).toBe('name,qty\npen,2\n')
     expect(parseCsv(csv)[0]).toEqual(['name', 'qty'])
+  })
+})
+
+describe('parseCsvGrid', () => {
+  it('keeps blank rows written with delimiters, drops empty lines', () => {
+    expect(parseCsvGrid('\n\na,b\n1,2\n,\n\n3,4\n')).toEqual([
+      ['a', 'b'],
+      ['1', '2'],
+      ['', ''],
+      ['3', '4']
+    ])
+  })
+
+  it('pads short rows', () => {
+    expect(parseCsvGrid('a,b,c\n1\n')).toEqual([
+      ['a', 'b', 'c'],
+      ['1', '', '']
+    ])
   })
 })

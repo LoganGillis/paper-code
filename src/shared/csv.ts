@@ -100,6 +100,27 @@ export function parseCsv(text: string): string[][] {
   })
 }
 
+/**
+ * Like {@link parseCsv}, for the grid editor: a blank row under the header stays when it was
+ * written with its delimiters (`,,`), so an inserted empty row is still there after a reload.
+ * Empty lines, and blank rows above the header, are dropped as before.
+ */
+export function parseCsvGrid(text: string): string[][] {
+  const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+  const all = parseDelimited(source, detectDelimiter(source))
+  const first = all.findIndex((row) => row.some((value) => value.length > 0))
+  if (first < 0) return []
+  const rows = all
+    .slice(first)
+    .filter((row, index) => index === 0 || row.length > 1 || row[0].length > 0)
+  const width = rows.reduce((max, current) => Math.max(max, current.length), 0)
+  return rows.map((current) => {
+    const next = [...current]
+    while (next.length < width) next.push('')
+    return next
+  })
+}
+
 export function serializeCsv(rows: string[][]): string {
   return rows
     .map((row) =>

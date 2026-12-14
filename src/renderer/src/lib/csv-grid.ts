@@ -1,6 +1,13 @@
-import { parseCsv } from '@shared/csv'
+import { parseCsvGrid } from '@shared/csv'
 
+/** A range of cells. Rows count what the grid shows, so row 0 is always the header. */
 export type Sel = { r0: number; c0: number; r1: number; c1: number }
+
+/**
+ * The rows a grid shows: `null` for all of them, or the grid row behind each shown row. A view
+ * always starts with the header (grid row 0).
+ */
+export type GridView = number[] | null
 
 export function normalize(sel: Sel): Sel {
   return {
@@ -12,7 +19,7 @@ export function normalize(sel: Sel): Sel {
 }
 
 export function gridFrom(content: string): string[][] {
-  const parsed = parseCsv(content)
+  const parsed = parseCsvGrid(content)
   return parsed.length > 0 ? parsed : [['', '']]
 }
 
@@ -50,10 +57,28 @@ export function columnLabel(index: number): string {
   return label
 }
 
-export function selectionText(rows: string[][], box: Sel): string {
+/** How many rows the grid shows, header included. */
+export function viewLength(rows: string[][], view: GridView): number {
+  return view ? view.length : rows.length
+}
+
+/** The grid row behind shown row `at`. */
+export function gridRow(view: GridView, at: number): number {
+  return view ? (view[at] ?? -1) : at
+}
+
+/** The grid rows behind the shown rows `from`…`to`, in the order shown. */
+export function gridRows(view: GridView, from: number, to: number): number[] {
+  if (view) return view.slice(from, to + 1)
+  const rows: number[] = []
+  for (let r = from; r <= to; r += 1) rows.push(r)
   return rows
-    .slice(box.r0, box.r1 + 1)
-    .map((row) => row.slice(box.c0, box.c1 + 1).join('\t'))
+}
+
+/** The selected cells as tab-separated lines, the way spreadsheets paste them. */
+export function selectionText(rows: string[][], box: Sel, view: GridView = null): string {
+  return gridRows(view, box.r0, box.r1)
+    .map((r) => (rows[r] ?? []).slice(box.c0, box.c1 + 1).join('\t'))
     .join('\n')
 }
 
@@ -96,4 +121,26 @@ export function stepSel(
   const r = clamp((extend ? sel.r1 : box.r0) + dr, Math.max(0, rowCount - 1))
   const c = clamp((extend ? sel.c1 : box.c0) + dc, Math.max(0, colCount - 1))
   return extend ? { ...sel, r1: r, c1: c } : { r0: r, c0: c, r1: r, c1: c }
+}
+
+/** One cell selected. */
+export function cellSel(r: number, c: number): Sel {
+  return { r0: r, c0: c, r1: r, c1: c }
+}
+
+/** Where a new grid starts: the first cell under the header, or the header when it has no rows. */
+export function firstSel(rowCount: number): Sel {
+  return cellSel(rowCount > 1 ? 1 : 0, 0)
+}
+
+/** True when the selection covers every row under the header in its columns. */
+export function isColumnSel(sel: Sel, rowCount: number): boolean {
+  const box = normalize(sel)
+  return rowCount > 1 && box.r0 <= 1 && box.r1 === rowCount - 1
+}
+
+/** True when the selection covers every column in its rows. */
+export function isRowSel(sel: Sel, colCount: number): boolean {
+  const box = normalize(sel)
+  return box.c0 === 0 && box.c1 === colCount - 1
 }

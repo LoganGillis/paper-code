@@ -14,8 +14,16 @@ import {
   type JsonPreviewChoice,
   type JsonPreviewRequest
 } from '@/lib/json-preview'
+import { cn } from '@/lib/utils'
 
 const PREVIEW_LINES = 40
+// Minified JSON is one line, however long the document is.
+const PREVIEW_CHARS = 4000
+
+function previewOf(text: string): { shown: string; cut: boolean } {
+  const shown = text.slice(0, PREVIEW_CHARS).split('\n').slice(0, PREVIEW_LINES).join('\n')
+  return { shown, cut: shown.length < text.trimEnd().length }
+}
 
 /** Hosts the dialog that previews JSON a paste or format would change. */
 export function JsonPreviewProvider({
@@ -42,8 +50,7 @@ export function JsonPreviewProvider({
     []
   )
 
-  const lines = request?.result.value.split('\n') ?? []
-  const shown = lines.slice(0, PREVIEW_LINES).join('\n')
+  const { shown, cut } = previewOf(request?.result.value ?? '')
 
   return (
     <JsonPreviewContext.Provider value={preview}>
@@ -66,10 +73,13 @@ export function JsonPreviewProvider({
           </AlertDialogHeader>
           <pre
             aria-label={request?.tableLabel ? 'Table preview' : 'JSON preview'}
-            className="max-h-72 overflow-auto rounded-md bg-muted/50 p-3 font-mono text-[12px]"
+            className={cn(
+              'max-h-72 overflow-auto rounded-md bg-muted/50 p-3 font-mono text-[12px]',
+              request?.tableLabel ? null : '[overflow-wrap:anywhere] whitespace-pre-wrap'
+            )}
           >
             {shown}
-            {lines.length > PREVIEW_LINES ? '\n…' : ''}
+            {cut ? '\n…' : ''}
           </pre>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>

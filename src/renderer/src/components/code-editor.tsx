@@ -190,7 +190,8 @@ export function CodeEditor({
   pageId: pageIdProp,
   spaceId: spaceIdProp,
   onFormat,
-  onEditorView
+  onEditorView,
+  syntaxLabel = true
 }: {
   value: string
   language: 'javascript' | 'typescript' | 'json'
@@ -207,6 +208,8 @@ export function CodeEditor({
   /** Shown as Format in the JSON context menu. */
   onFormat?: () => void
   onEditorView?: (view: EditorView | null) => void
+  /** False leaves out the syntax error in the corner, for a page that shows it elsewhere. */
+  syntaxLabel?: boolean
 }): React.JSX.Element {
   const { theme } = useTheme()
   const dark = theme === 'dark'
@@ -228,6 +231,7 @@ export function CodeEditor({
     view
   })
   const syntaxError = useMemo(() => {
+    if (!syntaxLabel) return null
     if (language === 'json') {
       const at = jsonErrorAt(value)
       if (!at) return null
@@ -242,7 +246,7 @@ export function CodeEditor({
     } catch (cause) {
       return cause instanceof Error ? cause.message : 'Syntax error'
     }
-  }, [language, value])
+  }, [language, syntaxLabel, value])
   const [menu, setMenu] = useState<{ x: number; y: number; pos: number } | null>(null)
   const [rename, setRename] = useState<{ pos: number; value: string } | null>(null)
   const [findOpen, setFindOpen] = useState(false)
