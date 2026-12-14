@@ -15,6 +15,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Kbd, KbdGroup } from '@/components/ui/kbd'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { NAME_MAX } from '@/lib/pages'
 import { isMac, modSymbol } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
@@ -179,6 +180,7 @@ export function Sidebar(): React.JSX.Element {
           >
             <Input
               autoFocus
+              maxLength={NAME_MAX}
               value={newSpaceName}
               onChange={(event) => setNewSpaceName(event.target.value)}
               placeholder="Workshop"
