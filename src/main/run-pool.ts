@@ -1,7 +1,6 @@
 import { join } from 'node:path'
 import { utilityProcess, type UtilityProcess } from 'electron'
-import type { RunResult } from '../shared/api'
-import { clip, limitRunResult } from '../shared/run-limits'
+import { REPLY_SCALE, clip, limitRunResult, type RunReply } from '../shared/run-limits'
 import { RUN_TIMEOUT_MS, type RunContext } from './sandbox/protocol'
 
 /** Extra time the process gets to report its own timeout before it is killed. */
@@ -10,9 +9,6 @@ const START_TIMEOUT_MS = 10_000
 /** Script processes at once. Runs past this wait in a short queue; past the queue they fail. */
 export const MAX_RUNNING = 3
 export const MAX_WAITING = 6
-/** Main re-limits the reply at twice the runner's limits, so it only trims a misbehaving runner. */
-const REPLY_SCALE = 2
-
 export const TOO_MANY_RUNS =
   'Too many scripts are running. Wait for one to finish, then run it again.'
 
@@ -21,7 +17,7 @@ type HostReply = { ok?: unknown; result?: unknown; error?: unknown }
 let running = 0
 const waiting: Array<() => void> = []
 
-function failure(error: string): RunResult {
+function failure(error: string): RunReply {
   return { logs: [], error }
 }
 
@@ -43,7 +39,7 @@ function runInProcess(
   language: 'javascript' | 'typescript',
   source: string,
   context: RunContext
-): Promise<RunResult> {
+): Promise<RunReply> {
   return new Promise((resolve) => {
     let child: UtilityProcess
     try {
@@ -60,7 +56,7 @@ function runInProcess(
 
     let settled = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const finish = (result: RunResult): void => {
+    const finish = (result: RunReply): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -108,14 +104,14 @@ export function executeSnippetAsync(
   language: 'javascript' | 'typescript',
   source: string,
   context: RunContext
-): Promise<RunResult> {
+): Promise<RunReply> {
   if (running >= MAX_RUNNING && waiting.length >= MAX_WAITING) {
     return Promise.resolve(failure(TOO_MANY_RUNS))
   }
   return new Promise((resolve) => {
     const start = (): void => {
       running++
-      const done = (result: RunResult): void => {
+      const done = (result: RunReply): void => {
         running--
         waiting.shift()?.()
         resolve(result)

@@ -2,6 +2,7 @@
 // created here or is a QuickJS built-in. The host is reached only through one bridge function kept
 // in this closure, and only strings cross it. The host checks everything that comes back.
 import { installDateHelpers } from '../../shared/helpers/dates'
+import { csvStatics, jsonStatics, type SavePage } from '../../shared/helpers/pages'
 import { installSecretHelpers, isSecretBag } from '../../shared/helpers/secret-bag'
 import { $Table } from '../../shared/helpers/table'
 import { jsonErrorAt } from '../../shared/json-text'
@@ -15,6 +16,7 @@ import {
   MAX_TABLE_ROWS,
   MAX_TEXT,
   MAX_TREE_CHARS,
+  checkSave,
   clip
 } from '../../shared/run-limits'
 import type { RunLog, RunResult } from '../../shared/api'
@@ -27,7 +29,8 @@ import {
   type BridgeReply,
   type Hooks,
   type LoadedPage,
-  type MainInfo
+  type MainInfo,
+  type SavedReply
 } from './protocol'
 
 type Global = Record<string, unknown>
@@ -349,6 +352,12 @@ function jsonFrom(page: LoadedPage): unknown {
   }
 }
 
+/** Sends a page to the host to be saved after the run. A later read or import sees it. */
+const savePage: SavePage = (type, title, content) => {
+  const saved = call({ op: 'save', ...checkSave({ type, title, content }) }) as SavedReply
+  if (saved) modules.delete(saved.id)
+}
+
 function requireFrom(from: string): (spec: unknown) => unknown {
   return (spec) => {
     const page = loadPage('module', spec, from)
@@ -461,8 +470,20 @@ expose('queueMicrotask', (fn: unknown) => {
     }
   })
 })
-expose('$csv', (spec: unknown) => tableFrom(loadPage('csv', spec, currentPage)))
-expose('$json', (spec: unknown) => jsonFrom(loadPage('json', spec, currentPage)))
+expose(
+  '$csv',
+  Object.assign(
+    (spec: unknown) => tableFrom(loadPage('csv', spec, currentPage)),
+    csvStatics(savePage)
+  )
+)
+expose(
+  '$json',
+  Object.assign(
+    (spec: unknown) => jsonFrom(loadPage('json', spec, currentPage)),
+    jsonStatics(savePage)
+  )
+)
 installDateHelpers(global)
 defineProperty(global, '$Table', { configurable: true, enumerable: true, value: $Table })
 hide(HOOKS_GLOBAL, { main, flush, fire } satisfies Hooks)

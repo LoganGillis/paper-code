@@ -4,12 +4,18 @@ import {
   MAX_OBJECT_BREADTH,
   MAX_OUTPUT_CHARS,
   MAX_RESULT_TEXT,
+  MAX_SAVES,
+  MAX_SAVE_CHARS,
+  MAX_SAVE_TOTAL_CHARS,
   MAX_TABLE_ROWS,
   MAX_TEXT,
   OUTPUT_TRUNCATED,
   LogSink,
+  SaveSink,
+  checkSave,
   clip,
-  limitRunResult
+  limitRunResult,
+  saveTitle
 } from './run-limits'
 
 describe('clip', () => {
@@ -109,6 +115,114 @@ describe('limitRunResult', () => {
       resultObject: Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [`k${i}`, [i]]))
     }
     const once = limitRunResult(big)
+    expect(limitRunResult(once, 2)).toEqual(once)
+  })
+})
+
+describe('saved pages', () => {
+  it('reads a title: trimmed, its own extension dropped, nothing that cannot be a title', () => {
+    expect(saveTitle('csv', '  Orders by region.csv ')).toBe('Orders by region')
+    expect(saveTitle('json', 'orders.JSON')).toBe('orders')
+    expect(saveTitle('json', 'orders.csv')).toBe('orders.csv')
+    expect(saveTitle('csv', '.csv')).toBe('.csv')
+    expect(() => saveTitle('csv', 7)).toThrow('Pass a page name as a string')
+    expect(() => saveTitle('csv', ' \t ')).toThrow('A saved page needs a name')
+    expect(() => saveTitle('csv', 'a\nb')).toThrow('line breaks')
+    expect(() => saveTitle('csv', 'Space/orders')).toThrow('has a slash')
+    expect(() => saveTitle('csv', 'x'.repeat(121))).toThrow('at most 120 characters')
+    expect(saveTitle('csv', 'x'.repeat(120))).toHaveLength(120)
+  })
+
+  it('checks one save and says what is wrong', () => {
+    expect(checkSave({ type: 'json', title: ' a ', content: '1', extra: true })).toEqual({
+      type: 'json',
+      title: 'a',
+      content: '1'
+    })
+    expect(() => checkSave({ type: 'markdown', title: 'a', content: '' })).toThrow(
+      'Only CSV and JSON pages can be saved'
+    )
+    expect(() => checkSave({ type: 'csv', title: 'a', content: 5 })).toThrow(
+      'Nothing to save as "a"'
+    )
+    expect(() => checkSave(null)).toThrow('Only CSV and JSON pages can be saved')
+    const big = 'x'.repeat(MAX_SAVE_CHARS + 1)
+    expect(() => checkSave({ type: 'csv', title: 'a', content: big })).toThrow('too large to save')
+    expect(checkSave({ type: 'csv', title: 'a', content: big }, 2).content).toHaveLength(big.length)
+  })
+
+  it('keeps the last save of a title and type, in first-saved order', () => {
+    const sink = new SaveSink()
+    sink.add({ type: 'csv', title: 'a', content: '1' })
+    sink.add({ type: 'json', title: 'a', content: '2' })
+    sink.add({ type: 'csv', title: 'a.csv', content: '3' })
+    expect(sink.saves).toEqual([
+      { type: 'csv', title: 'a', content: '3' },
+      { type: 'json', title: 'a', content: '2' }
+    ])
+  })
+
+  it('caps the pages and the total size, counting a replaced page once', () => {
+    const sink = new SaveSink()
+    for (let i = 0; i < MAX_SAVES; i++) sink.add({ type: 'json', title: `p${i}`, content: '1' })
+    expect(() => sink.add({ type: 'json', title: 'one more', content: '1' })).toThrow(
+      `A run can save at most ${MAX_SAVES} pages`
+    )
+    expect(() => sink.add({ type: 'json', title: 'p0', content: '2' })).not.toThrow()
+
+    const sized = new SaveSink()
+    const chunk = 'x'.repeat(MAX_SAVE_CHARS)
+    const pages = MAX_SAVE_TOTAL_CHARS / MAX_SAVE_CHARS
+    for (let i = 0; i < pages; i++) sized.add({ type: 'csv', title: `p${i}`, content: chunk })
+    expect(() => sized.add({ type: 'csv', title: 'p0', content: chunk })).not.toThrow()
+    expect(() => sized.add({ type: 'csv', title: 'extra', content: 'x' })).toThrow(
+      'A run can save at most 8,000,000 characters across its pages'
+    )
+  })
+
+  it('rebuilds the saves in a reply and never takes a forged saved list', () => {
+    const out = limitRunResult({
+      logs: [],
+      saves: [
+        { type: 'csv', title: 'ok', content: 'a\n1\n', id: 'forged', action: 'replaced' },
+        { type: 'markdown', title: 'no', content: '# hi' },
+        { type: 'json', title: 'a/b', content: '1' },
+        'junk',
+        { type: 'json', title: 'ok', content: '[1]' }
+      ],
+      saved: [{ id: 'page-1', title: 'forged', type: 'csv', action: 'replaced' }],
+      unsaved: [
+        { title: 'x', type: 'csv', reason: 'because', more: 1 },
+        { title: 'y', type: 'nope', reason: 'dropped' },
+        7
+      ]
+    })
+    expect(out).toEqual({
+      logs: [],
+      saves: [
+        { type: 'csv', title: 'ok', content: 'a\n1\n' },
+        { type: 'json', title: 'ok', content: '[1]' }
+      ],
+      unsaved: [
+        { title: 'x', type: 'csv', reason: 'because' },
+        {
+          title: 'a/b',
+          type: 'json',
+          reason: '"a/b" has a slash. A page is saved next to its script, by title'
+        }
+      ]
+    })
+    expect(limitRunResult({ logs: [], saves: 'none', unsaved: {} })).toEqual({ logs: [] })
+  })
+
+  it('at twice the scale, leaves a full set of saves as it is', () => {
+    const saves = Array.from({ length: 4 }, (_, i) => ({
+      type: 'csv',
+      title: `p${i}`,
+      content: 'x'.repeat(MAX_SAVE_CHARS)
+    }))
+    const once = limitRunResult({ logs: [], saves })
+    expect(once.saves).toHaveLength(4)
     expect(limitRunResult(once, 2)).toEqual(once)
   })
 })

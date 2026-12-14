@@ -1,4 +1,6 @@
+import { cellText, tableFromJson } from '../convert'
 import { coerceCell, headerNames, parseCsv, serializeCsv } from '../csv'
+import { $Date } from './dates'
 
 export { coerceCell }
 
@@ -27,6 +29,16 @@ export function asNumber(value: unknown): number | null {
 
 function isBlank(value: unknown): boolean {
   return value == null || value === ''
+}
+
+/**
+ * A cell as text for CSV, TSV, and printed tables: blank for null, a `$Date` the way it prints,
+ * a native Date as ISO text, and a list or object as JSON.
+ */
+export function cellString(value: unknown): string {
+  if (value instanceof $Date) return value.toString()
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : value.toISOString()
+  return cellText(value)
 }
 
 /** Dates and `$Date`s compare by their time. */
@@ -197,6 +209,32 @@ export class $Table {
 
   static fromRows(rows: Iterable<Row>): $Table {
     return new $Table(Array.from(rows))
+  }
+
+  /**
+   * A table from whatever holds one: a table, CSV text, a list of objects (nested objects become
+   * `a.b` columns), a list of lists, an object of lists, or an object with one list in it.
+   */
+  static from(data: unknown): $Table {
+    if (data instanceof $Table) return data
+    if (typeof data === 'string') return $Table.fromCsv(data)
+    const value =
+      data !== null && typeof data === 'object' && !Array.isArray(data) && Symbol.iterator in data
+        ? Array.from(data as Iterable<unknown>)
+        : data
+    const table = tableFromJson(value)
+    if (!table) {
+      throw new Error('A single value cannot become a table. Pass a list, an object, or CSV text.')
+    }
+    return new $Table(table.rows, table.columns)
+  }
+
+  /** {@link $Table.from} for a parsed JSON value. */
+  static fromJson(value: unknown): $Table {
+    if (typeof value === 'string') {
+      throw new Error('$Table.fromJson takes a parsed value. Use $json.parse(text) first.')
+    }
+    return $Table.from(value)
   }
 
   static fromCsv(text: string): $Table {
@@ -465,6 +503,11 @@ export class $Table {
 
   toObjects(): Row[] {
     return this.rows.map((row) => ({ ...row }))
+  }
+
+  /** What `JSON.stringify` writes for a table: its rows. */
+  toJSON(): Row[] {
+    return this.rows
   }
 
   toCsv(): string {

@@ -2,11 +2,11 @@
 // no database, window, or IPC access, and user code runs in QuickJS, not in this Node.
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import prelude from 'virtual:sandbox-prelude'
-import type { RunResult } from '../shared/api'
+import type { RunReply } from '../shared/run-limits'
 import { runInSandbox } from './sandbox/host'
 import type { RunRequest } from './sandbox/protocol'
 
-type Reply = { ok: true; result: RunResult } | { ok: false; error: string }
+type Reply = { ok: true; result: RunReply } | { ok: false; error: string }
 
 /**
  * The run happens on a worker thread so it can have a large native stack: QuickJS's wasm frames
