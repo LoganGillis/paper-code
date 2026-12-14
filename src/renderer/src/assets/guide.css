@@ -310,3 +310,27 @@ button.guide-crumb:hover {
 .guide-doc .node-runnableCode > [data-node-view-content-react] {
   display: none;
 }
+
+/* Narrow panes (a side pane, a small window): less margin, a smaller title. */
+
+.guide-scroll {
+  container-type: inline-size;
+}
+
+@container (max-width: 620px) {
+  .guide-column {
+    padding: 1.25rem 1.5rem 3rem 1.25rem;
+  }
+
+  .guide-title {
+    font-size: 1.85rem;
+  }
+
+  .guide-pager {
+    grid-template-columns: 1fr;
+  }
+
+  .guide-pager-next {
+    grid-column: 1;
+  }
+}
