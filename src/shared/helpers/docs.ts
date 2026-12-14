@@ -137,7 +137,7 @@ export const DATE_GLOBALS: HelperDoc[] = [
     label: '$date',
     kind: 'function',
     detail: '(…args) → $Date',
-    info: 'Build a calendar date. $date(), $date("2026-08-18"), or $date(2026, 8, 18). Month is 1-based.',
+    info: 'Build a calendar date. $date(), $date("2026-08-18"), or $date(2026, 8, 18). Month is 1-based. Impossible dates like 2026-02-30 throw.',
     snippet: '$date(${args})'
   },
   {
@@ -223,7 +223,7 @@ export const DATE_MEMBERS: HelperDoc[] = [
     label: 'addHours',
     kind: 'method',
     detail: '(n) → $Date',
-    info: 'Add hours. A calendar date is promoted to a date-time at midnight first.',
+    info: 'Add hours of real elapsed time, so 24 hours across a DST change is still 24 hours. A calendar date is promoted to a date-time at midnight first.',
     snippet: 'addHours(${n})'
   },
   {
@@ -279,7 +279,7 @@ export const DATE_MEMBERS: HelperDoc[] = [
     label: 'add',
     kind: 'method',
     detail: '(n, unit) → $Date',
-    info: 'Add an amount of year, month, week, day, hour, minute, second, or millisecond.',
+    info: 'Add an amount of year, month, week, day, hour, minute, second, or millisecond. Plurals ("days") work; any other unit throws.',
     snippet: 'add(${n}, "${unit}")'
   },
   {
@@ -461,14 +461,14 @@ export const DATE_MEMBERS: HelperDoc[] = [
     label: 'diff',
     kind: 'method',
     detail: '(other, unit?) → number',
-    info: 'Signed whole units from other to this. Default unit is day.',
+    info: 'Signed whole units from other to this, rounded toward zero. Default unit is day. Days and weeks count calendar days, so a DST change does not shift them.',
     snippet: 'diff(${other}, "${unit}")'
   },
   {
     label: 'format',
     kind: 'method',
     detail: '(pattern?) → string',
-    info: 'Format with tokens like YYYY, MMMM, dddd, HH, mm, ss. Default is ISO-like.',
+    info: 'Format with tokens like YYYY, MMMM, dddd, HH, mm, ss, h, a. Put literal text in [brackets]: "MMMM D [at] h:mm a". Default is ISO-like.',
     snippet: 'format("${pattern}")'
   },
   {
@@ -601,14 +601,14 @@ export const CSV_GLOBALS: HelperDoc[] = [
     label: '$csv',
     kind: 'function',
     detail: '(name) → $Table',
-    info: 'Load a CSV page as a table of objects. Prefers a file in the same folder. Same as import name from "name".',
+    info: 'Load a CSV page as a table of objects. Numbers and true/false are coerced; IDs like 02134 stay text. Prefers a file in the same folder. Same as import name from "name".',
     snippet: '$csv("${name}")'
   },
   {
     label: '$Table',
     kind: 'class',
     detail: 'class',
-    info: 'Array of row objects with pandas-style helpers. import orders from "orders" returns a $Table.'
+    info: 'Row objects with pandas-style helpers. Iterable and indexable (table[0]) but not an Array: use .rows or [...table] for .map and friends. import orders from "orders" returns a $Table.'
   }
 ]
 
@@ -659,14 +659,14 @@ export const TABLE_MEMBERS: HelperDoc[] = [
     label: 'sort',
     kind: 'method',
     detail: '(col, dir?) → $Table',
-    info: 'Sort by a column. Direction is "asc" or "desc".',
+    info: 'Sort by a column. Direction is "asc" or "desc". Numbers and dates sort by value, text case-insensitively; empty cells go last.',
     snippet: 'sort("${col}")'
   },
   {
     label: 'unique',
     kind: 'method',
     detail: '(...cols?) → $Table',
-    info: 'Drop duplicate rows. Pass columns to compare only those.',
+    info: 'Drop duplicate rows. With columns, keep one row per distinct combination and only those columns: unique("customer").',
     snippet: 'unique("${col}")'
   },
   {
@@ -782,10 +782,16 @@ export const TABLE_MEMBERS: HelperDoc[] = [
     snippet: 'toCsv()'
   },
   {
+    label: 'rows',
+    kind: 'property',
+    detail: 'object[]',
+    info: 'The row objects as a real Array, for .map, .filter, and the rest.'
+  },
+  {
     label: 'columns',
     kind: 'property',
     detail: 'string[]',
-    info: 'Column names, in first-seen order.'
+    info: 'Column names in header order, then any keys only rows have.'
   },
   {
     label: 'shape',
@@ -797,6 +803,6 @@ export const TABLE_MEMBERS: HelperDoc[] = [
     label: 'length',
     kind: 'property',
     detail: 'number',
-    info: 'Number of rows. $Table is an Array.'
+    info: 'Number of rows.'
   }
 ]
