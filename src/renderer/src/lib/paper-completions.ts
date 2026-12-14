@@ -23,6 +23,7 @@ import {
   TABLE_ROOTS,
   type HelperDoc
 } from '@shared/helpers/docs'
+import { quoteSpec, type PageSpecs } from '@/lib/page-specs'
 
 const DATE_ROOT_SET = new Set<string>(DATE_ROOTS)
 const TABLE_ROOT_SET = new Set<string>(TABLE_ROOTS)
@@ -77,7 +78,7 @@ function collectAliases(source: string, roots: Set<string>): Set<string> {
   return aliases
 }
 
-function tableAliases(source: string, csvTitles: Set<string>): Set<string> {
+function tableAliases(source: string, csvSpecs: Set<string>): Set<string> {
   const aliases = new Set<string>()
   assignedCsv.lastIndex = 0
   let match: RegExpExecArray | null
@@ -85,14 +86,14 @@ function tableAliases(source: string, csvTitles: Set<string>): Set<string> {
   importedName.lastIndex = 0
   while ((match = importedName.exec(source))) {
     const spec = match[2].replace(/^\.\//, '').replace(/\.csv$/i, '')
-    if (csvTitles.has(spec) || csvTitles.has(match[2])) aliases.add(match[1])
+    if (csvSpecs.has(spec) || csvSpecs.has(match[2])) aliases.add(match[1])
   }
   return aliases
 }
 
 function pageStringCompletions(
   context: CompletionContext,
-  pages: Array<{ title: string; kind: 'CSV' | 'JSON' }>
+  specs: PageSpecs
 ): CompletionResult | null {
   const from = Math.max(0, context.pos - 80)
   const before = context.state.sliceDoc(from, context.pos)
@@ -103,12 +104,15 @@ function pageStringCompletions(
   if (!match) return null
   const quote = match[1]
   const typed = match[2]
-  const kind = csvCall ? 'CSV' : jsonCall ? 'JSON' : null
-  const options = pages.filter((page) => !kind || page.kind === kind)
+  const options = csvCall
+    ? specs.csv.map((spec) => ({ spec, kind: 'CSV' }))
+    : jsonCall
+      ? specs.json.map((spec) => ({ spec, kind: 'JSON' }))
+      : specs.imports
   return {
     from: context.pos - typed.length,
     options: options.map((page) => ({
-      label: page.title,
+      label: page.spec,
       type: 'text',
       detail: page.kind,
       info: csvCall
@@ -116,7 +120,7 @@ function pageStringCompletions(
         : jsonCall
           ? 'Load this JSON page.'
           : 'Import this page.',
-      apply: page.title + quote
+      apply: quoteSpec(page.spec, quote) + quote
     })),
     validFor: /^[^'"]*$/
   }
@@ -128,14 +132,12 @@ function looksLikeCsvCall(context: CompletionContext): boolean {
 }
 
 export function createPaperAutocomplete(
-  csvTitles: string[] = [],
-  jsonTitles: string[] = []
+  specs: PageSpecs = { csv: [], json: [], imports: [] }
 ): Extension[] {
-  const titleSet = new Set(csvTitles)
-  const pages = [
-    ...csvTitles.map((title) => ({ title, kind: 'CSV' as const })),
-    ...jsonTitles.map((title) => ({ title, kind: 'JSON' as const }))
-  ]
+  const titleSet = new Set([
+    ...specs.csv,
+    ...specs.imports.filter((page) => page.kind === 'CSV').map((page) => page.spec)
+  ])
 
   function paperCompletions(context: CompletionContext): CompletionResult | null {
     const path = completionPath(context)
@@ -186,7 +188,7 @@ export function createPaperAutocomplete(
       closeOnBlur: true
     }),
     javascriptLanguage.data.of({
-      autocomplete: (context: CompletionContext) => pageStringCompletions(context, pages)
+      autocomplete: (context: CompletionContext) => pageStringCompletions(context, specs)
     }),
     javascriptLanguage.data.of({
       autocomplete: ifNotIn([...dontCompleteIn], paperCompletions)

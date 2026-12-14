@@ -35,6 +35,7 @@ function matchInfo(
 export function FindBar({
   view,
   open,
+  readOnly = false,
   replaceMode,
   query,
   replace,
@@ -45,6 +46,8 @@ export function FindBar({
 }: {
   view: EditorView | null
   open: boolean
+  /** Find only: no Replace row, and ⌘H does not open one. */
+  readOnly?: boolean
   replaceMode: boolean
   query: string
   replace: string
@@ -195,7 +198,7 @@ export function FindBar({
         </Button>
       </div>
 
-      {replaceMode ? (
+      {readOnly ? null : replaceMode ? (
         <div className="mt-2 flex items-center gap-1.5">
           <Input
             value={replace}
