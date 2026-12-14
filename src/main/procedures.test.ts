@@ -434,6 +434,9 @@ test('pages.convert copies a page as another type next to the original', async (
   ])
   assert.equal((await p.pages.get({ id: csv.id })).content, 'sku,qty\nTEA,3\nMUG,2\n')
 
+  const again = await p.pages.convert({ id: csv.id, to: 'json' })
+  assert.equal(again.title, 'orders copy 2')
+
   const back = await p.pages.convert({ id: json.id, to: 'csv' })
   assert.equal(back.content, 'sku,qty\nTEA,3\nMUG,2\n')
 

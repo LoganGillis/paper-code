@@ -913,7 +913,15 @@ export const procedures: AppApi = {
       // A different title: a script that imports the original by name must keep finding one page.
       const copy = await getPrisma().page.create({
         data: {
-          title: copyName(page.title).slice(0, 120),
+          title: uniqueTitle(
+            copyName(page.title).slice(0, 117),
+            (
+              await getPrisma().page.findMany({
+                where: { spaceId: page.spaceId, deletedAt: null },
+                select: { title: true }
+              })
+            ).map((row) => row.title)
+          ),
           type: data.to,
           content,
           description: page.description,

@@ -18,7 +18,12 @@ import { jsonFileContent, resolveJsonPaste } from '@/lib/json-actions'
 import { useJsonPreview } from '@/lib/json-preview'
 import { clearError, errorText, showError, showUndo } from '@/lib/notify'
 import { toast } from 'sonner'
-import { createTreeHistory, type HistoryResult, type TreeAction } from '@/lib/tree-history'
+import {
+  createTreeHistory,
+  groupActions,
+  type HistoryResult,
+  type TreeAction
+} from '@/lib/tree-history'
 import {
   appearanceAction,
   archiveAction,
@@ -1770,48 +1775,42 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       }
       clearError()
       await refreshTree(copy.spaceId)
+      record(
+        pageAppearedAction(effects, {
+          id: copy.id,
+          spaceId: copy.spaceId,
+          label: `Convert to ${quoted(copy.title)}`
+        })
+      )
       await selectPage(copy.id, copy.spaceId)
       return copy
     },
-    [hostSpace, refreshTree, selectPage]
+    [effects, hostSpace, record, refreshTree, selectPage]
   )
 
   const movePageTo = useCallback(
     async (id: string, folderId: string | null) => {
-      const space = spaceOfPage(treesRef.current, id) ?? pagesByIdRef.current[id]?.spaceId
       const from =
         collectPages(treesRef.current).find((hit) => hit.page.id === id)?.page.folderId ??
         pagesByIdRef.current[id]?.folderId ??
         null
-      try {
-        await api.pages.move({ id, folderId })
-      } catch (cause) {
-        showError(errorText(cause, 'Could not move the page'))
-        return null
-      }
+      if (!(await movePage({ id, folderId }))) return null
       clearError()
-      if (space) await refreshTree(space)
       if (pagesByIdRef.current[id]) patchPage(id, { folderId })
       return { id, from, to: folderId }
     },
-    [patchPage, refreshTree]
+    [movePage, patchPage]
   )
 
   const moveFolderTo = useCallback(
     async (id: string, parentId: string | null) => {
       const space = spaceOfFolder(treesRef.current, id)
       const from = space ? (findFolder(treesRef.current[space], id)?.parentId ?? null) : null
-      try {
-        await api.folders.move({ id, parentId })
-      } catch (cause) {
-        showError(errorText(cause, 'Could not move the folder'))
-        return null
-      }
+      if (!(await moveFolder({ id, parentId }))) return null
       clearError()
-      if (space) await refreshTree(space)
       return { id, from, to: parentId }
     },
-    [refreshTree]
+    [moveFolder]
   )
 
   const importFiles = useCallback(
@@ -1847,13 +1846,24 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       }
       if (created.length > 0) {
         await refreshTree(nextSpaceId)
+        record(
+          groupActions(
+            created.length === 1
+              ? `Import ${quoted(created[0].title)}`
+              : `Import ${created.length} files`,
+            created.map((page) =>
+              pageAppearedAction(effects, { id: page.id, spaceId: nextSpaceId, label: '' })
+            ),
+            { spaceId: nextSpaceId }
+          )
+        )
         openSpace(nextSpaceId)
         await selectPage(created[0].id, nextSpaceId)
       }
       reportImport(created.length, skipped)
       return { created, skipped }
     },
-    [folderHere, openSpace, preview, refreshTree, selectPage]
+    [effects, folderHere, openSpace, preview, record, refreshTree, selectPage]
   )
 
   const importFromDialog = useCallback(
@@ -1890,12 +1900,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       const created = await createPage(nextSpaceId, plan.type, plan.title, content, options)
       if (!created) return null
       clearError()
-      showUndo(`Made a ${PAGE_TYPE_NAMES[plan.type]} page from the clipboard`, () =>
-        deletePage(created.id)
+      showUndo(
+        `Made a ${PAGE_TYPE_NAMES[plan.type]} page from the clipboard`,
+        () => void stepTree('undo')
       )
       return created
     },
-    [createPage, deletePage, preview]
+    [createPage, preview, stepTree]
   )
 
   const tools = useMemo<WorkspaceTools>(

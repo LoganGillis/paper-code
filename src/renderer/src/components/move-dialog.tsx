@@ -37,7 +37,7 @@ export function MoveDialog({
   request: MoveRequest
   onClose: () => void
 }): React.JSX.Element {
-  const { trees, tools } = useWorkspace()
+  const { trees, tools, undoTree } = useWorkspace()
   const [query, setQuery] = useState('')
   const tree = trees[request.spaceId]
   const all = useMemo(
@@ -62,10 +62,7 @@ export function MoveDialog({
         ? await tools.movePageTo(subject.id, target.folderId)
         : await tools.moveFolderTo(subject.id, target.folderId)
     if (!moved) return
-    showUndo(`Moved to ${target.name}`, async () => {
-      if (subject.kind === 'page') await tools.movePageTo(subject.id, moved.from)
-      else await tools.moveFolderTo(subject.id, moved.from)
-    })
+    showUndo(`Moved to ${target.name}`, () => void undoTree())
   }
 
   return (
