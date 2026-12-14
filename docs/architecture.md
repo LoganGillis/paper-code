@@ -6,7 +6,7 @@
 ┌─────────────┐   IPC RPC    ┌──────────────────┐  fork per run  ┌──────────────────┐
 │  Renderer   │ ───────────► │  Main            │ ─────────────► │  Script process  │
 │  React      │  desktop:rpc │  procedures.ts   │                │  utilityProcess  │
-│  TipTap /   │              │  Prisma + SQLite │                │  sucrase + vm    │
+│  TipTap /   │              │  Prisma + SQLite │                │  sucrase+QuickJS │
 │  CodeMirror │ ◄─────────── │  safeStorage     │ ◄───────────── │  $ prelude       │
 └─────────────┘   results    └──────────────────┘   RunResult    └──────────────────┘
         preload: window.api.invoke, close-tab, output-window IPC
@@ -47,6 +47,8 @@ Migrations: the app never runs `prisma migrate`. `getPrisma` calls `applySqlMigr
 
 `PageSummary` includes `updatedAt` so the desk can sort recent pages. Serializers live in `procedures.ts`.
 
+Locking: there is one SQLite connection, so every Prisma call waits on one first-in, first-out lock (`db-lock.ts`). `withTransaction` (`db.ts`) holds it for a whole transaction; never call `$transaction` directly. Version history is thinned after each snapshot (newest 200, then hourly for a week, then daily) and each page keeps its newest 50 runs. The trash purge runs at startup and daily (`maintenance.ts`).
+
 First launch: `seedIfEmpty` (`src/main/seed.ts`). Reset the dev database with `pnpm seed`. Do not leave a trailing expression in example scripts.
 
 ## Workspace (renderer)
@@ -79,6 +81,8 @@ TipTap StarterKit + Typography + Placeholder + custom nodes. Document is stored 
 
 `setRunContext(editor, pageId, spaceId)` is a WeakMap so run blocks know where they are without mutating `editor.storage` (lint).
 
+Space export (`shared/markdown-transfer.ts`) writes each Markdown page as a `.md` file and reads it back to an equivalent doc. Custom blocks are directives with quoted values (`:::paper-run{language="typescript" id="b1"}`, `paper-csv`, `paper-chart`, `paper-script`); inline page links are `[Title](paper://page/<id>)`; underline and colours are inline HTML. Older exports (unquoted directives, `paper://<id>`) still import. `paper.json` carries each page's id, title and order so links and order survive.
+
 ## Code editor
 
 CodeMirror 6 + `@codemirror/lang-javascript` + custom autocomplete (`paper-completions.ts`). Height 100%, scroller overflow, `requestMeasure` after layout.
@@ -90,11 +94,14 @@ Do not let CM’s default search panel show; use `FindBar`.
 Scripts never run in main or the renderer.
 
 1. `run.execute` (`procedures.ts`) loads live pages from every space, folders, and the secrets bag. Guide runs also get the hidden sample CSVs (`paper:guide:orders`, `paper:guide:products`). Markdown run blocks run as their parent page. If `pageId` is not a saved page in the space (the Guide), it synthesizes a stand-in page. Only a JS/TS page whose saved content matches the source gets a `RunRecord`.
-2. `run-pool.ts` forks `run-host.js` as an Electron `utilityProcess`, one per run, and posts the request. If the process cannot start, crashes, or exits early, the run fails with an error.
-3. `sandbox/host.ts` compiles with Sucrase (`typescript` + `imports`, or just `imports`) and runs the code in a fresh `vm` context made with `DONT_CONTEXTIFY`: no Node built-ins, no `require` from the host, no Wasm.
-4. The prelude (`sandbox/prelude.ts`, bundled by esbuild into `virtual:sandbox-prelude`) runs first in that context and installs `console`, timers, `require`, `$csv`, `$json`, `$Table`, the date helpers, and `$secret` / `$secrets`, all built from the context's own built-ins.
-5. The prelude reaches the host through one bridge function, and only JSON strings cross it (`sandbox/protocol.ts`): load a page, log, set or clear a timer, finish. Timers live on the host and fire back into the context.
-6. The run times out after 8s, including async work. `run-pool.ts` kills the process 500ms later if it has not answered.
+2. `run-pool.ts` forks `run-host.js` as an Electron `utilityProcess`, one per run, with a minimal environment, and posts the request. At most 3 run at once and 6 wait; more are refused. If the process cannot start, crashes, or exits early, the run fails with an error.
+3. `sandbox/host.ts` compiles with Sucrase (`typescript` + `imports`, or just `imports`) and runs the code in QuickJS (`quickjs-emscripten`, WebAssembly) on a worker thread. The engine has no Node realm, so there are no Node built-ins, no host `require`, no dynamic `import()`, and no `Intl`. Memory is limited to 256 MB.
+4. The prelude (`sandbox/prelude.ts`, bundled by esbuild into `virtual:sandbox-prelude`, strict mode) runs first in that context and installs `console`, timers, `require` (cached per run), `$csv`, `$json`, `$Table`, the date helpers, and `$secret` / `$secrets`, all built from the context's own built-ins.
+5. The prelude reaches the host through one bridge function, and only strings cross it (`sandbox/protocol.ts`): load a page, log, set or clear a timer, finish. Timers live on the host and fire back into the context.
+6. An interrupt handler stops the run at 8s, including loops in promise jobs and timers, and the logs so far are kept. `run-pool.ts` kills the process 1.5s later if it has not answered.
+7. Output is capped (`shared/run-limits.ts`): 2000 log lines, 1 MB in total, 10 KB per message, 1000 table rows. The host rebuilds the result field by field, and main applies `limitRunResult` again to whatever the process sends back.
+
+Known gap: an unhandled promise rejection is not reported (the QuickJS binding does not expose its rejection tracker).
 
 The result is the last expression, else `module.exports.default`, else the exports, awaited if it is a thenable. `console.log` of a `$Table` or an object also sends a table or a plain tree for the output panel.
 

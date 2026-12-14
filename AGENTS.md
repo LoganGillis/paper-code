@@ -26,6 +26,10 @@ Adding an RPC method takes four edits: the type on `AppApi` (`src/shared/api.ts`
 - Do not fall back to plaintext if `safeStorage` is unavailable.
 - Never run user scripts in main or the renderer. If the script process cannot start, the run fails.
 - Only windows passed to `trustRpcWindow` may call RPC. Output windows are never trusted.
+- A page's `folderId` and a folder's `parentId` must be in the same space. Main rejects anything else.
+- Editors must not reset to their own save coming back. Panes keep their own text (`page-view.tsx`); the editors skip content they emitted (`lib/echo-guard.ts`).
+- Grid and menu key handlers act only while their own editor has focus. No window-wide key handling in editors or embeds.
+- Windows never navigate. Before a main window closes, main asks the renderer to flush pending saves (`close-flow.ts`, `window.api.onFlushSaves`).
 - Virtual pages (`paper:guide`, `paper:desk`, `paper:guide:orders`, `paper:guide:products`, `paper:block/…`) are not in the user tree. Guide sample CSVs are hidden and must keep working after the user deletes seed data. Fullscreen markdown run blocks are `paper:block/{pageId}/{blockId}` and write back into the parent doc.
 - The desk is a single **pinned** root tab (icon only, cannot close). Do not create a desk per space.
 - Opening a page replaces the current tab unless the user middle-clicks or chooses **Open in new tab**. `⌘1`–`⌘9` skip the desk.
@@ -47,14 +51,19 @@ A click-drag **multi-block Markdown selection** (including custom nodes) was add
 | RPC handlers | `src/main/procedures.ts` |
 | RPC allow-list, sender trust | `src/shared/rpc-paths.ts`, `src/main/rpc.ts`, `src/main/rpc-dispatch.ts` |
 | Lock / trash / move rules | `src/main/page-rules.ts`, `src/shared/locks.ts` |
-| Script process | `src/main/run-pool.ts`, `src/main/run-host.ts` |
+| Script process | `src/main/run-pool.ts`, `src/main/run-host.ts`, `src/shared/run-limits.ts` |
 | Script sandbox + prelude | `src/main/sandbox/host.ts`, `sandbox/prelude.ts`, `sandbox/build-prelude.ts` |
 | Page resolution (`import`, `$csv`, `$json`) | `src/shared/helpers/csv.ts` |
 | Seal / unseal | `src/main/secrets.ts` |
 | `$secret` / `$secrets`, redaction | `src/shared/helpers/secret-bag.ts`, `src/shared/redact.ts` |
 | Pop-out output window | `src/main/output-window.ts`, `lib/output-popout.ts`, `output-app.tsx` |
 | Space export/import, backup | `src/main/transfer.ts`, `src/main/backup-schema.ts`, `src/main/safe-path.ts` |
-| Startup migrations | `src/main/migrate.ts`, `src/main/db.ts` |
+| Startup migrations, DB lock | `src/main/migrate.ts`, `src/main/db.ts`, `src/main/db-lock.ts` |
+| Trash purge, version/run pruning | `src/main/maintenance.ts`, `src/main/page-rules.ts` |
+| Close/quit flush | `src/main/close-flow.ts`, preload `onFlushSaves` |
+| Page-link remapping (duplicate, import) | `src/main/page-links.ts` |
+| Markdown ↔ doc (space export) | `src/shared/markdown-transfer.ts` |
+| Fuses, unsigned-Mac updates | `electron-builder.yml`, `src/main/mac-signature.ts`, `docs/release.md` |
 | Seed + helper demos | `src/main/seed.ts`, `src/main/helper-demos.ts` |
 | Workspace state, tabs, virtual pages | `src/renderer/src/lib/workspace.tsx` |
 | Guide content | `src/renderer/src/lib/guide.ts` |
@@ -76,14 +85,19 @@ A click-drag **multi-block Markdown selection** (including custom nodes) was add
 
 ## Runner
 
-`run.execute` (main) loads pages and the secrets bag, then `run-pool.ts` forks a short-lived `utilityProcess` per run. Inside it, `sandbox/host.ts` compiles with `sucrase` and runs the code in a fresh `vm` context with no Node built-ins. The process is killed at 8s plus a 500ms grace period, even if it is stuck in async work.
+`run.execute` (main) loads pages and the secrets bag, then `run-pool.ts` forks a short-lived `utilityProcess` per run (at most 3 at once, 6 queued, minimal env). Inside it, `sandbox/host.ts` compiles with `sucrase` and runs the code in **QuickJS** (`quickjs-emscripten`, WebAssembly) on a worker thread: no Node realm, no `Intl`. The run is interrupted at 8s, even inside promise jobs and timers, and the process is killed 1.5s later if it has not answered.
+
+- Do not move scripts back to `node:vm`: host-realm errors (dynamic `import()`, stack formatting) leak the host `Function` and escape it.
+- Helpers in `src/shared/helpers` run inside QuickJS. Do not use `Intl`, locale options, or Node APIs there.
+- Output is capped (`src/shared/run-limits.ts`) in the script process and again in main with `limitRunResult`. Main never trusts the reply's shape.
 
 - Helpers come from `sandbox/prelude.ts`, bundled by esbuild into `virtual:sandbox-prelude` at build time. The prelude builds everything from the context's own built-ins.
 - The sandbox talks to the host only through one bridge function, and only JSON strings cross it (`sandbox/protocol.ts`). Do not pass host objects or functions into the context.
 - Timers are scheduled by the host and fired back into the context.
+- `require` caches each page per run; a cycle sees partial exports.
 - `import` / `require` / `$csv` / `$json` resolve by title in the same space. `Space/Title` reaches another space, `Space/Folder/Title` a folder, `Space//Title` the space root. When a bare title matches several pages, the single match in the script's own folder wins; otherwise it throws with the full paths. CSV → `$Table`, JSON → parsed value.
 - Injected: `console`, timers, date helpers, `$csv`, `$json`, `$Table`, `$secret` / `$secrets`.
-- Secret values are redacted from logs, results, and errors in the sandbox and again in main, and from run history when it is listed.
+- Secret values, and their JSON-escaped and quoted forms, are redacted from logs, results, and errors in the sandbox and again in main, and from run history when it is listed. A secret that cannot be unsealed is skipped; `$secret` reports it as locked.
 
 `$Table` is a **wrapper + Proxy**, not an `Array` subclass (`sort` / `fill` / `concat` clash).
 
@@ -97,13 +111,15 @@ A click-drag **multi-block Markdown selection** (including custom nodes) was add
 - Prisma 7 client output: `src/generated/prisma` (gitignored).
 - SQLite via `better-sqlite3`. Must be rebuilt for the **Electron** ABI, not system Node (`pnpm rebuild:native`). Packaged apps load `resources/better_sqlite3.node` (`nativeBinding` in `db.ts`) — asar stores a 0-byte stub. `before-pack.cjs` rebuilds for the host OS or downloads a matching prebuild when cross-packing Windows from macOS; `after-pack.cjs` copies the binary next to the app resources.
 - Electron is ABI 140 as of this writing; a stale Prisma client looks like missing models/fields.
+- All database access goes through one lock (`src/main/db-lock.ts`). Use `withTransaction` from `db.ts`, never `$transaction`: a direct call bypasses the lock, and other handlers' writes can land inside it and be rolled back. Inside the callback use `tx`, not `getPrisma()`. Never await a script run or a dialog inside one.
+- `PRAGMA user_version` bits: 1 = seeded, 2 = run history scrubbed.
 - The app does not run `prisma migrate`. On startup `migrate.ts` applies the SQL in `prisma/migrations`, so every schema change needs a committed migration folder.
 
 ## Checks
 
 - `pnpm typecheck` — main and renderer
 - `pnpm test:unit` — `tsx --test` plus vitest
-- `pnpm test` — the same, plus migration and folder-trash tests run under Electron's Node (`scripts/test-migrate.mjs`)
+- `pnpm test` — the same, plus the database tests (`src/main/*.test.ts`) run under Electron's Node (`scripts/test-migrate.mjs`, stubs in `src/main/test-support/`)
 - `pnpm lint`
 
 ## Main-process menu
