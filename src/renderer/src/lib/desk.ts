@@ -1,4 +1,5 @@
 import type { Page } from '@shared/api'
+import { PAGE_TITLE_MAX } from '@/lib/pages'
 
 export const DESK_PAGE_ID = 'paper:desk'
 
@@ -101,4 +102,19 @@ export function buildDeskPage(spaceId: string): Page {
     createdAt: now,
     updatedAt: now
   }
+}
+
+/** The page a desk capture line becomes. A line too long for a title keeps its full text in the body. */
+export function capturePage(line: string): { title: string; content?: string } {
+  const text = line.trim()
+  if (text.length <= PAGE_TITLE_MAX) return { title: text }
+  let cut = text.slice(0, PAGE_TITLE_MAX - 1)
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1)
+  const space = cut.lastIndexOf(' ')
+  const title = `${(space > PAGE_TITLE_MAX / 2 ? cut.slice(0, space) : cut).trimEnd()}…`
+  const content = JSON.stringify({
+    type: 'doc',
+    content: [{ type: 'paragraph', content: [{ type: 'text', text }] }]
+  })
+  return { title, content }
 }
