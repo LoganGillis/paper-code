@@ -56,7 +56,7 @@ export function IconPicker({
   icon: IconName
   color: IconColorId
   onChange: (next: { icon: IconName; iconColor: IconColorId }) => void
-  size?: 'sm' | 'lg'
+  size?: 'sm' | 'lg' | 'xl'
   variant?: 'chip' | 'plain'
   tabIndex?: number
 }): React.JSX.Element {
@@ -89,7 +89,7 @@ export function IconPicker({
             icon={icon}
             color={color}
             variant={variant}
-            className={size === 'lg' ? 'size-9' : 'size-6'}
+            className={size === 'xl' ? 'size-14 rounded-xl' : size === 'lg' ? 'size-9' : 'size-6'}
           />
         </button>
       </PopoverTrigger>

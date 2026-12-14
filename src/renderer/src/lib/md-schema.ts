@@ -1,4 +1,4 @@
-import { Mark, Node, mergeAttributes, type AnyExtension } from '@tiptap/core'
+import { Extension, Mark, Node, mergeAttributes, type AnyExtension } from '@tiptap/core'
 import { Details, DetailsContent, DetailsSummary } from '@tiptap/extension-details'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
 import { BlockMath, InlineMath } from '@tiptap/extension-mathematics'
@@ -239,6 +239,24 @@ export const PaperDetails = Details.extend({
     }
   }
 }).configure({ persist: true })
+
+/**
+ * The page's cover, kept on the doc so it travels with the page's text and its versions. Saved
+ * only when set (see `docJson`), so pages without one keep their stored shape.
+ */
+export const DocCover = Extension.create({
+  name: 'docCover',
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['doc'],
+        attributes: {
+          cover: { default: null, parseHTML: () => null, renderHTML: () => ({}) }
+        }
+      }
+    ]
+  }
+})
 
 export { DetailsContent, DetailsSummary, InlineMath, BlockMath, Table, TableRow, TaskList }
 

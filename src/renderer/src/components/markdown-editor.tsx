@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { EditorContent, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
@@ -55,6 +55,7 @@ import {
   Column,
   Columns,
   DetailsContent,
+  DocCover,
   DetailsSummary,
   InlineMath,
   PaperDetails,
@@ -178,9 +179,17 @@ function editorExtensions(
     BlockMath.configure({ katexOptions: KATEX_OPTIONS, onClick: mathClick('block') }),
     Subscript,
     Superscript,
+    DocCover,
     BlockKeys,
     blockShortcuts(() => hooks?.openBlockMenu())
   ]
+}
+
+/** The doc as stored: without a cover, the doc carries no attrs, as before covers existed. */
+function docJson(editor: Editor): string {
+  const json = editor.getJSON()
+  if (json.attrs && json.attrs.cover == null) delete json.attrs
+  return JSON.stringify(json)
 }
 
 const schemas = new Map<boolean, Schema>()
@@ -243,7 +252,16 @@ const sameLink = (a: LinkTarget | null, b: LinkTarget | null): boolean =>
 const sameTable = (a: TableTarget | null, b: TableTarget | null): boolean =>
   a === b || (!!a && !!b && a.key === b.key && a.top === b.top && a.left === b.left)
 
+export type MarkdownEditorApi = {
+  /** Sets the page's cover (null removes it) as an undoable edit. */
+  setCover: (cover: string | null) => void
+  /** Puts the caret at the start of the text. */
+  focusStart: () => void
+}
+
 export function MarkdownEditor({
+  ref,
+  onCover,
   content,
   onChange,
   placeholder = 'Write, or type / for commands',
@@ -255,6 +273,9 @@ export function MarkdownEditor({
   active = true,
   spellcheck = true
 }: {
+  ref?: React.Ref<MarkdownEditorApi>
+  /** Told the cover stored on the doc whenever it changes. */
+  onCover?: (cover: string | null) => void
   content: string
   onChange: (value: string) => void
   placeholder?: string
@@ -376,19 +397,42 @@ export function MarkdownEditor({
     editorProps,
     onCreate: ({ editor: instance }) => {
       editorRef.current = instance as Editor
+      const stored = instance.state.doc.attrs.cover
+      setCover(typeof stored === 'string' ? stored : null)
       const fix = fixDuplicateBlockIds(instance.state)
       if (fix) instance.view.dispatch(fix.setMeta('addToHistory', false))
     },
-    onTransaction: ({ editor: instance }) => refreshMenu(instance),
+    onTransaction: ({ editor: instance }) => {
+      refreshMenu(instance)
+      const next = instance.state.doc.attrs.cover
+      setCover(typeof next === 'string' ? next : null)
+    },
     onUpdate: ({ editor: instance, transaction, appendedTransactions }) => {
       // setEditable reports an update without a change.
       if (!transaction.docChanged && appendedTransactions.length === 0) return
       if (!editable || !instance.isEditable) return
-      const json = JSON.stringify(instance.getJSON())
+      const json = docJson(instance)
       echo.sent(json)
       onChange(json)
     }
   })
+
+  const [cover, setCover] = useState<string | null>(null)
+  useEffect(() => {
+    onCover?.(cover)
+  }, [cover, onCover])
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      setCover: (next) => {
+        if (!editor?.isEditable) return
+        editor.view.dispatch(editor.state.tr.setDocAttribute('cover', next))
+      },
+      focusStart: () => editor?.commands.focus('start')
+    }),
+    [editor]
+  )
 
   useEffect(() => {
     activeRef.current = active
@@ -410,7 +454,7 @@ export function MarkdownEditor({
   // caret and anything typed since stay put. Outside changes are not undoable.
   useEffect(() => {
     if (!editor || echo.isEcho(content)) return
-    if (JSON.stringify(editor.getJSON()) === content) return
+    if (docJson(editor) === content) return
     const next = loadDoc(content, schemaFor(compact))
     echo.reset(content)
     setProblem(next.problem)
