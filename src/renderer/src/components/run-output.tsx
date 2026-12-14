@@ -1,27 +1,51 @@
-import type { RunLog, RunResult } from '@shared/api'
-import { CsvEditor } from '@/components/csv-editor'
+import { useMemo } from 'react'
+import type { RunResult } from '@shared/api'
 import { serializeCsv } from '@shared/csv'
+import { CsvEditor } from '@/components/csv-editor'
+import { shownRun, type ShownLog, type ShownTable } from '@/lib/run-output'
 import { cn } from '@/lib/utils'
 
-function ObjectView({ value }: { value: unknown }): React.JSX.Element {
+const noop = (): void => undefined
+
+function ObjectView({ text }: { text: string }): React.JSX.Element {
   return (
     <pre className="overflow-x-auto font-mono text-[12.5px] leading-6 text-ink-soft whitespace-pre-wrap">
-      {JSON.stringify(value, null, 2)}
+      {text}
     </pre>
   )
 }
 
-function LogLine({ line }: { line: RunLog }): React.JSX.Element {
-  if (line.kind === 'table' && line.table && line.table.length > 0) {
-    return (
-      <div className="my-1 max-h-56 overflow-auto rounded-md border border-border/60">
-        <CsvEditor content={serializeCsv(line.table)} onChange={() => undefined} readOnly />
+function MoreNote({ count, noun }: { count: number; noun: string }): React.JSX.Element | null {
+  if (count <= 0) return null
+  return (
+    <p className="font-mono text-[11px] leading-6 text-muted-foreground">
+      … {count.toLocaleString()} more {noun}
+      {count === 1 ? '' : 's'} not shown
+    </p>
+  )
+}
+
+function TableView({
+  table,
+  className
+}: {
+  table: ShownTable
+  className: string
+}): React.JSX.Element {
+  const content = useMemo(() => serializeCsv(table.rows), [table.rows])
+  return (
+    <>
+      <div className={cn('overflow-auto rounded-md border border-border/60', className)}>
+        <CsvEditor content={content} onChange={noop} readOnly />
       </div>
-    )
-  }
-  if (line.kind === 'object' && line.object !== undefined) {
-    return <ObjectView value={line.object} />
-  }
+      <MoreNote count={table.hidden} noun="row" />
+    </>
+  )
+}
+
+function LogLine({ line }: { line: ShownLog }): React.JSX.Element {
+  if (line.kind === 'table') return <TableView table={line.table} className="my-1 max-h-56" />
+  if (line.kind === 'object') return <ObjectView text={line.text} />
   return (
     <p
       className={cn(
@@ -30,29 +54,27 @@ function LogLine({ line }: { line: RunLog }): React.JSX.Element {
         line.level === 'warn' && 'text-amber-800 dark:text-amber-200'
       )}
     >
-      {line.message}
+      {line.text}
     </p>
   )
 }
 
 export function RunOutput({ run }: { run: RunResult }): React.JSX.Element {
+  const shown = useMemo(() => shownRun(run), [run])
   return (
     <div className="select-text px-3 py-2">
-      {run.logs.map((line, index) => (
+      {shown.logs.map((line, index) => (
         <LogLine key={`${line.level}-${index}`} line={line} />
       ))}
-      {run.resultKind === 'table' && run.resultTable ? (
-        <div className="mt-1 max-h-64 overflow-auto rounded-md border border-border/60">
-          <CsvEditor content={serializeCsv(run.resultTable)} onChange={() => undefined} readOnly />
-        </div>
+      <MoreNote count={shown.hiddenLogs} noun="line" />
+      {shown.table ? <TableView table={shown.table} className="mt-1 max-h-64" /> : null}
+      {shown.object !== null ? <ObjectView text={shown.object} /> : null}
+      {shown.result ? (
+        <p className="font-mono text-[12.5px] leading-6 text-ink-soft">{shown.result}</p>
       ) : null}
-      {run.resultKind === 'object' && run.resultObject !== undefined ? (
-        <ObjectView value={run.resultObject} />
+      {shown.error ? (
+        <p className="font-mono text-[12.5px] text-destructive">{shown.error}</p>
       ) : null}
-      {run.result && run.resultKind !== 'table' && run.resultKind !== 'object' ? (
-        <p className="font-mono text-[12.5px] leading-6 text-ink-soft">{run.result}</p>
-      ) : null}
-      {run.error ? <p className="font-mono text-[12.5px] text-destructive">{run.error}</p> : null}
     </div>
   )
 }

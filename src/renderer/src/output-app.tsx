@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Eraser, PanelBottom } from 'lucide-react'
 import { ICON_ACCENT } from '@shared/icons'
 import type { OutputSnapshot } from '@shared/api'
@@ -6,6 +6,7 @@ import { RunOutput } from '@/components/run-output'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { isMac } from '@/lib/platform'
+import { isEmptyRun } from '@/lib/run-output'
 import { cn } from '@/lib/utils'
 
 export function OutputApp(): React.JSX.Element {
@@ -23,14 +24,15 @@ export function OutputApp(): React.JSX.Element {
     }
   }, [])
 
+  const name = typeof snapshot?.title === 'string' ? snapshot.title.trim() : ''
+
   useEffect(() => {
-    const title = snapshot?.title?.trim() ? `Output — ${snapshot.title.trim()}` : 'Output'
-    window.api.setTitle(`Paper - ${title}`)
-  }, [snapshot?.title])
+    window.api.setTitle(`Paper - ${name ? `Output — ${name}` : 'Output'}`)
+  }, [name])
 
   const accent = snapshot ? ICON_ACCENT[snapshot.accent] : undefined
   const run = snapshot?.run ?? null
-  const empty = !run || (run.logs.length === 0 && !run.result && !run.error)
+  const empty = useMemo(() => !run || isEmptyRun(run), [run])
 
   return (
     <div
@@ -44,7 +46,7 @@ export function OutputApp(): React.JSX.Element {
         )}
       >
         <p className="text-[11px] tracking-wide text-muted-foreground uppercase">Output</p>
-        <p className="min-w-0 truncate text-[13px] font-medium">{snapshot?.title || 'Paper'}</p>
+        <p className="min-w-0 truncate text-[13px] font-medium">{name || 'Paper'}</p>
         {snapshot?.running ? <Spinner className="size-3.5 text-muted-foreground" /> : null}
         <div className="app-no-drag ml-auto flex items-center gap-0.5">
           <Button
