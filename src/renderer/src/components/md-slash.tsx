@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { SlashItem } from '@/lib/slash-items'
 import { cn } from '@/lib/utils'
 
@@ -7,6 +7,7 @@ export function SlashMenu({
   index,
   filtering,
   top,
+  above,
   left,
   onPick,
   onHover
@@ -15,11 +16,24 @@ export function SlashMenu({
   index: number
   filtering: boolean
   top: number
+  above: number
   left: number
   onPick: (item: SlashItem) => void
   onHover: (index: number) => void
 }): React.JSX.Element {
   const list = useRef<HTMLDivElement>(null)
+
+  // Opens above the caret when there is no room below it in the window.
+  useLayoutEffect(() => {
+    const el = list.current
+    if (!el) return
+    el.style.top = `${top}px`
+    const box = el.getBoundingClientRect()
+    const flipped = box.top - (top - above) - box.height
+    if (box.bottom > window.innerHeight - 8 && flipped >= 8) {
+      el.style.top = `${above - box.height}px`
+    }
+  }, [top, above, items.length])
 
   useEffect(() => {
     const active = list.current?.querySelector<HTMLElement>(`[data-index="${index}"]`)
@@ -32,7 +46,7 @@ export function SlashMenu({
       role="listbox"
       aria-label="Insert block"
       className="paper-float absolute z-30 max-h-80 w-72 overflow-y-auto overscroll-contain rounded-xl p-1"
-      style={{ top, left }}
+      style={{ left }}
       onWheel={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.preventDefault()}
     >

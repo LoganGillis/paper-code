@@ -50,6 +50,7 @@ import {
   withoutBlockIds
 } from '@/lib/markdown-doc'
 import { HighlightColor, TextColor } from '@/lib/markdown-marks'
+import { insertBlock } from '@/lib/md-commands'
 import { markdownBlocks, tableFromGrid, tsvGrid } from '@/lib/md-paste'
 import {
   BlockMath,
@@ -85,6 +86,8 @@ type Menu = {
   to: number
   index: number
   top: number
+  /** Where the menu's bottom goes when it opens above the caret. */
+  above: number
   left: number
   kind: 'slash' | 'wiki'
 }
@@ -195,7 +198,7 @@ function slashQuery(editor: Editor): { query: string; from: number; to: number }
   const { $from } = editor.state.selection
   if ($from.parent.type.name !== 'paragraph') return null
   const text = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc')
-  const match = text.match(/(?:^|\s)\/([a-z0-9][a-z0-9 ]{0,23})?$/i)
+  const match = text.match(/(?:^|\s)\/([a-z0-9][a-z0-9 -]{0,23})?$/i)
   if (!match) return null
   const to = $from.pos
   const from = to - match[0].trimStart().length
@@ -309,6 +312,7 @@ export function MarkdownEditor({
           ? current.index
           : 0,
       top: coords.bottom - parent.top + 6,
+      above: coords.top - parent.top - 6,
       left: coords.left - parent.left
     }))
   }
@@ -462,7 +466,7 @@ export function MarkdownEditor({
     if (!editor) return
     const type = target.kind === 'inline' ? 'inlineMath' : 'blockMath'
     if (target.pos === null) {
-      if (latex) editor.chain().focus().insertContent({ type, attrs: { latex } }).run()
+      if (latex) insertBlock(editor, { type, attrs: { latex } })
       else editor.commands.focus()
       return
     }
@@ -998,6 +1002,7 @@ export function MarkdownEditor({
           index={Math.min(menu.index, slashMatches.length - 1)}
           filtering={menu.query.trim().length > 0}
           top={menu.top}
+          above={menu.above}
           left={menu.left}
           onPick={applySlash}
           onHover={(index) => setMenu((current) => (current ? { ...current, index } : current))}

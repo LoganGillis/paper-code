@@ -1,5 +1,6 @@
 import type { Editor } from '@tiptap/core'
 import { imageFileToDataUrl } from '@/lib/image-data'
+import { keepTrailingParagraph } from '@/lib/md-commands'
 import { errorText, showError } from '@/lib/notify'
 
 /** Encodes `files` and inserts them as image blocks at `pos` (or the selection). */
@@ -17,6 +18,7 @@ export async function insertImageFiles(editor: Editor, files: File[], pos?: numb
   const at = pos === undefined ? null : Math.min(pos, editor.state.doc.content.size)
   if (at === null) editor.chain().focus().insertContent(nodes).run()
   else editor.chain().focus().insertContentAt(at, nodes).run()
+  keepTrailingParagraph(editor)
 }
 
 export function altFromName(name: string): string {

@@ -25,6 +25,8 @@ describe('slash menu', () => {
   it('puts title matches before alias matches', () => {
     expect(titles('to')[0]).toBe('To-do list')
     expect(titles('todo')).toEqual(['To-do list'])
+    expect(titles('to-do')[0]).toBe('To-do list')
+    expect(titles('sub-page')[0]).toBe('Sub-page')
     expect(titles('h2')[0]).toBe('Heading 2')
     expect(titles('math').slice(0, 2)).toEqual(['Block equation', 'Inline equation'])
     expect(titles('warning')).toEqual(['Callout'])

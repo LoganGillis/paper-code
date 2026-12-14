@@ -76,5 +76,15 @@ export function insertTable(editor: Editor, rows = 3, cols = 3): boolean {
 }
 
 export function insertBlock(editor: Editor, node: JSONContent): boolean {
-  return editor.chain().focus().insertContent(node).run()
+  return editor.chain().focus().insertContent(node).run() && keepTrailingParagraph(editor)
+}
+
+/** After an atom block lands at the very end, adds an empty line below it so typing can go on. */
+export function keepTrailingParagraph(editor: Editor): boolean {
+  const { doc } = editor.state
+  const last = doc.lastChild
+  if (!last || last.isTextblock || !last.isAtom) return true
+  const { from } = editor.state.selection
+  if (from < doc.content.size - last.nodeSize) return true
+  return editor.chain().insertContentAt(doc.content.size, { type: 'paragraph' }).run()
 }
