@@ -6,7 +6,7 @@ import Typography from '@tiptap/extension-typography'
 import type { Editor } from '@tiptap/react'
 import { getSchema, type AnyExtension } from '@tiptap/core'
 import type { Schema } from '@tiptap/pm/model'
-import { NodeSelection, TextSelection } from '@tiptap/pm/state'
+import { TextSelection } from '@tiptap/pm/state'
 import type { EditorProps } from '@tiptap/pm/view'
 import { CaseSensitive, ChevronDown, ChevronUp, X } from 'lucide-react'
 import 'katex/dist/katex.min.css'
@@ -21,7 +21,9 @@ import { PaperCallout } from '@/components/md-callout'
 import { PaperCodeBlock } from '@/components/md-code-block'
 import { PaperInlineDate } from '@/components/md-date'
 import { PaperImageView } from '@/components/md-image'
+import { BlockHandle, type BlockHandleApi } from '@/components/md-block-handle'
 import { LinkBubble } from '@/components/md-link-bubble'
+import { SelectionBubble } from '@/components/md-selection-bubble'
 import { KATEX_OPTIONS, MathEditor, type MathTarget } from '@/components/md-math-editor'
 import { SlashMenu } from '@/components/md-slash'
 import { TableTools } from '@/components/md-table-tools'
@@ -36,19 +38,15 @@ import {
 import { PagePickList } from '@/components/page-picker'
 import { fixDuplicateBlockIds } from '@/lib/block-ids'
 import { BlockKeys } from '@/lib/block-keys'
+import { blockShortcuts } from '@/lib/block-shortcuts'
+import { PaperPlaceholder } from '@/lib/markdown-placeholder'
 import { createEchoGuard } from '@/lib/echo-guard'
 import { imageFiles } from '@/lib/image-data'
 import { insertImageFiles } from '@/lib/image-insert'
 import { linkAtSelection, place, type LinkTarget } from '@/lib/link-target'
 import { openLink } from '@/lib/links'
 import { modSymbol } from '@/lib/platform'
-import {
-  HIGHLIGHT_COLORS,
-  TEXT_COLORS,
-  cleanPastedSlice,
-  loadDoc,
-  withoutBlockIds
-} from '@/lib/markdown-doc'
+import { HIGHLIGHT_COLORS, TEXT_COLORS, cleanPastedSlice, loadDoc } from '@/lib/markdown-doc'
 import { HighlightColor, TextColor } from '@/lib/markdown-marks'
 import { insertBlock } from '@/lib/md-commands'
 import { markdownBlocks, tableFromGrid, tsvGrid } from '@/lib/md-paste'
@@ -97,13 +95,22 @@ type SpellHit = { word: string; from: number; to: number; suggestions: string[] 
 type MathClick = (kind: 'inline' | 'block', pos: number, latex: string) => void
 
 /** Per-editor callbacks the schema-level extensions reach back through. */
-type EditorHooks = { editMath: MathClick; setEditMath: (handler: MathClick) => void }
+type EditorHooks = {
+  editMath: MathClick
+  setEditMath: (handler: MathClick) => void
+  openBlockMenu: () => void
+  setOpenBlockMenu: (handler: () => void) => void
+}
 
 function createHooks(): EditorHooks {
   const hooks: EditorHooks = {
     editMath: () => undefined,
     setEditMath: (handler) => {
       hooks.editMath = handler
+    },
+    openBlockMenu: () => undefined,
+    setOpenBlockMenu: (handler) => {
+      hooks.openBlockMenu = handler
     }
   }
   return hooks
@@ -129,6 +136,11 @@ function editorExtensions(
     StarterKit.configure({
       heading: { levels: [1, 2, 3] },
       codeBlock: false,
+      dropcursor: {
+        color: 'var(--page-accent, currentColor)',
+        width: 2,
+        class: 'paper-dropcursor'
+      },
       link: {
         openOnClick: false,
         autolink: true,
@@ -138,7 +150,7 @@ function editorExtensions(
     }),
     // `^2` stays as typed: superscript and equations have their own syntax here.
     Typography.configure({ superscriptTwo: false, superscriptThree: false }),
-    Placeholder.configure({ placeholder }),
+    PaperPlaceholder.configure({ placeholder }),
     PaperCodeBlock,
     RunnableCode,
     CsvEmbed,
@@ -166,7 +178,8 @@ function editorExtensions(
     BlockMath.configure({ katexOptions: KATEX_OPTIONS, onClick: mathClick('block') }),
     Subscript,
     Superscript,
-    BlockKeys
+    BlockKeys,
+    blockShortcuts(() => hooks?.openBlockMenu())
   ]
 }
 
@@ -275,6 +288,7 @@ export function MarkdownEditor({
   const [matchCase, setMatchCase] = useState(false)
   const [menu, setMenu] = useState<Menu | null>(null)
   const activeRef = useRef(active)
+  const handleRef = useRef<BlockHandleApi>(null)
   const menuKeysRef = useRef<(event: KeyboardEvent) => boolean>(() => false)
 
   // The slash and [[ menus follow the caret, and only while this editor has focus in the open pane.
@@ -554,33 +568,17 @@ export function MarkdownEditor({
     const onKey = (event: KeyboardEvent): void => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return
       const key = event.key.toLowerCase()
-      if (key === 'f') {
-        event.preventDefault()
-        event.stopPropagation()
-        setFindOpen(true)
-        return
-      }
-      // Only when the text itself has focus, not a run block, grid, title, or the find field.
-      if (key !== 'd' || !editor?.isEditable || !editor.view.hasFocus()) return
+      if (key !== 'f') return
       event.preventDefault()
       event.stopPropagation()
-      const { selection } = editor.state
-      const { $from } = selection
-      const block =
-        $from.depth >= 1
-          ? { node: $from.node(1), pos: $from.after(1) }
-          : selection instanceof NodeSelection
-            ? { node: selection.node, pos: selection.to }
-            : null
-      if (!block) return
-      // The copy gets no blockId; it is given a fresh one when first opened or popped out.
-      editor.commands.insertContentAt(block.pos, withoutBlockIds(block.node.toJSON()))
+      setFindOpen(true)
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [active, compact, editor])
 
   useEffect(() => {
+    hooks.setOpenBlockMenu(() => handleRef.current?.openMenu())
     hooks.setEditMath((kind, pos, latex) => {
       if (!editor?.isEditable) return
       const dom = editor.view.nodeDOM(pos)
@@ -715,8 +713,18 @@ export function MarkdownEditor({
     setLink(null)
   }
 
+  const editLink = (): void => {
+    const box = container.current
+    if (!editor || !box) return
+    const { from, to } = editor.state.selection
+    const current = linkAtSelection(editor, box)
+    if (from === to && !current) return
+    linkEditRef.current = true
+    setLink(current ? { ...current, editing: true } : place(editor.view, box, from, to, '', true))
+  }
+
   return (
-    <div className="relative" ref={container}>
+    <div className={compact ? 'relative' : 'paper-md relative -ml-10 pl-10'} ref={container}>
       {findOpen && !compact ? (
         <div className="paper-float absolute top-0 right-0 z-20 flex items-center gap-1 p-2">
           <Input
@@ -1010,6 +1018,12 @@ export function MarkdownEditor({
       ) : null}
       {editor && link && !menu && !math ? (
         <LinkBubble editor={editor} target={link} onClose={closeLink} />
+      ) : null}
+      {editor && editable && active && !compact ? (
+        <BlockHandle ref={handleRef} editor={editor} box={container} />
+      ) : null}
+      {editor && editable && active && !compact && !link && !menu && !math ? (
+        <SelectionBubble editor={editor} box={container} onLink={editLink} />
       ) : null}
       {editor && editable && table && !menu && !math ? (
         <TableTools editor={editor} target={table} />
