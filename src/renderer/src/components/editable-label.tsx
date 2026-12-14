@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/utils'
 
 type EditableLabelProps = {
@@ -8,6 +8,9 @@ type EditableLabelProps = {
   disabled?: boolean
   maxLength?: number
   onCommit: (value: string) => void
+  /** Controls editing from outside, e.g. F2 in the sidebar; double-click asks to start. */
+  editing?: boolean
+  onEditingChange?: (editing: boolean) => void
 }
 
 export function EditableLabel({
@@ -15,10 +18,18 @@ export function EditableLabel({
   className,
   disabled = false,
   maxLength,
-  onCommit
+  onCommit,
+  editing: controlled,
+  onEditingChange
 }: EditableLabelProps): React.JSX.Element {
-  const [editing, setEditing] = useState(false)
+  const [own, setOwn] = useState(false)
+  const editing = controlled ?? own
+  const setEditing = (next: boolean): void => {
+    if (controlled === undefined) setOwn(next)
+    onEditingChange?.(next)
+  }
   const [draft, setDraft] = useState(value)
+  const cancelled = useRef(false)
 
   useEffect(() => {
     if (!editing) setDraft(value)
@@ -42,6 +53,10 @@ export function EditableLabel({
   return (
     <input
       autoFocus
+      onFocus={(event) => {
+        cancelled.current = false
+        event.currentTarget.select()
+      }}
       maxLength={maxLength}
       value={draft}
       className={cn(
@@ -51,6 +66,10 @@ export function EditableLabel({
       onClick={(event) => event.stopPropagation()}
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => {
+        if (cancelled.current) {
+          cancelled.current = false
+          return
+        }
         const next = draft.trim()
         setEditing(false)
         if (next && next !== value) onCommit(next)
@@ -60,7 +79,10 @@ export function EditableLabel({
           event.currentTarget.blur()
         }
         if (event.key === 'Escape') {
+          // Cancels without the blur that follows committing the draft.
+          event.preventDefault()
           setDraft(value)
+          cancelled.current = true
           setEditing(false)
         }
       }}

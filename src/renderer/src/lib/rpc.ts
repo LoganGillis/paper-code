@@ -39,6 +39,7 @@ export const api: AppApi = {
     create: (input) => invoke('folders.create', input),
     update: (input) => invoke('folders.update', input),
     delete: (input) => invoke('folders.delete', input),
+    restore: (input) => invoke('folders.restore', input),
     duplicate: (input) => invoke('folders.duplicate', input),
     move: (input) => invoke('folders.move', input)
   },

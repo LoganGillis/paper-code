@@ -28,6 +28,7 @@ export const RPC_PATHS = [
   'folders.create',
   'folders.update',
   'folders.delete',
+  'folders.restore',
   'folders.duplicate',
   'folders.move',
   'pages.get',

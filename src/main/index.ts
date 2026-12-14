@@ -9,6 +9,7 @@ import {
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { createCloseFlow } from './close-flow'
+import { editMenu, routeEdit } from './edit-menu'
 import { getPrisma } from './db'
 import { startMaintenance } from './maintenance'
 import { registerOutputWindows } from './output-window'
@@ -140,7 +141,10 @@ function installMenu(): void {
           : [])
       ]
     },
-    { role: 'editMenu' },
+    editMenu(isMac, (command) => {
+      const window = BrowserWindow.getFocusedWindow()
+      if (window) void routeEdit(window.webContents, command)
+    }),
     {
       label: 'View',
       submenu: [

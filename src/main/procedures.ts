@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { transform } from 'sucrase'
 import { is } from '@electron-toolkit/utils'
 import { getDatabasePath, getPrisma, withTransaction, type Tx } from './db'
+import type { Folder as FolderRecord, Page as PageRecord } from '../generated/prisma/client'
 import { didSeedThisLaunch } from './seed'
 import { checkForUpdates, getUpdateStatus, quitAndInstall } from './updates'
 import { executeSnippetAsync } from './run-pool'
@@ -64,8 +65,16 @@ import {
   versionsToPrune
 } from './page-rules'
 import { lockedInFolderMessage, lockedInSpaceMessage } from '../shared/locks'
+import {
+  placeFolder,
+  placePage,
+  restoreFolderTree,
+  snapshotFolderTree,
+  trashedFolderInput
+} from './tree-undo'
 
 const idInput = z.object({ id: z.string().min(1) })
+const placeId = z.string().min(1).nullable().optional()
 const pageTypes = PAGE_TYPE_IDS
 const iconName = z.enum(ICON_NAMES)
 const iconColor = z.enum(ICON_COLOR_IDS)
@@ -307,6 +316,19 @@ function isUniqueConstraint(error: unknown): boolean {
     'code' in error &&
     (error as { code: unknown }).code === 'P2002'
   )
+}
+
+/** The page, or a short error the sidebar can show when it was deleted for good. */
+async function pageOrGone(tx: Tx, id: string): Promise<PageRecord> {
+  const page = await tx.page.findUnique({ where: { id } })
+  if (!page) throw new Error('That page no longer exists.')
+  return page
+}
+
+async function folderOrGone(tx: Tx, id: string): Promise<FolderRecord> {
+  const folder = await tx.folder.findUnique({ where: { id } })
+  if (!folder) throw new Error('That folder no longer exists.')
+  return folder
 }
 
 function serializeSecret(secret: { id: string; key: string; spaceId: string; updatedAt: Date }): {
@@ -691,29 +713,58 @@ export const procedures: AppApi = {
           iconColor: iconColor.optional()
         })
         .parse(input)
-      const folder = await getPrisma().folder.update({
-        where: { id: data.id },
-        data: {
-          ...(data.name !== undefined ? { name: data.name } : {}),
-          ...(data.icon !== undefined ? { icon: data.icon } : {}),
-          ...(data.iconColor !== undefined ? { iconColor: data.iconColor } : {})
-        }
+      const folder = await withTransaction(async (tx) => {
+        await folderOrGone(tx, data.id)
+        return tx.folder.update({
+          where: { id: data.id },
+          data: {
+            ...(data.name !== undefined ? { name: data.name } : {}),
+            ...(data.icon !== undefined ? { icon: data.icon } : {}),
+            ...(data.iconColor !== undefined ? { iconColor: data.iconColor } : {})
+          }
+        })
       })
       return serializeFolder(folder)
     },
     delete: async (input) => {
       const data = idInput.parse(input)
-      await withTransaction((tx) => trashFolderTree(tx, data.id, new Date()))
+      return withTransaction(async (tx) => {
+        const removed = await snapshotFolderTree(tx, data.id)
+        await trashFolderTree(tx, data.id, new Date())
+        return removed
+      })
+    },
+    restore: async (input) => {
+      const data = trashedFolderInput.parse(input)
+      return withTransaction((tx) => restoreFolderTree(tx, data))
     },
     duplicate: async (input) => {
-      const data = idInput.parse(input)
+      const data = z
+        .object({ id: z.string().min(1), parentId: placeId, beforeId: placeId })
+        .parse(input)
       return withTransaction(async (tx) => {
-        const folder = await tx.folder.findUniqueOrThrow({ where: { id: data.id } })
+        const folder = await folderOrGone(tx, data.id)
+        const placed = data.parentId !== undefined || data.beforeId !== undefined
+        const parentId = data.parentId === undefined ? folder.parentId : data.parentId
+        if (data.parentId) {
+          const all = await tx.folder.findMany({ where: { spaceId: folder.spaceId } })
+          assertFolderInSpace(
+            await tx.folder.findUnique({ where: { id: data.parentId } }),
+            folder.spaceId,
+            'folder'
+          )
+          // The copy would be copied into itself, without end.
+          if (folderSubtree(all, folder.id).includes(data.parentId)) {
+            throw new Error('A folder cannot be copied into itself.')
+          }
+        }
         const ids = new Map<string, string>()
         const copies: PageRow[] = []
-        const copy = await duplicateFolderTree(tx, folder.id, folder.parentId, true, ids, copies)
+        const copy = await duplicateFolderTree(tx, folder.id, parentId, true, ids, copies)
         await relinkPages(tx, copies, ids)
-        return copy
+        if (!placed) return copy
+        await placeFolder(tx, { id: copy.id, spaceId: folder.spaceId }, parentId, data.beforeId)
+        return serializeFolder(await tx.folder.findUniqueOrThrow({ where: { id: copy.id } }))
       })
     },
     move: async (input) => {
@@ -726,7 +777,7 @@ export const procedures: AppApi = {
         .parse(input)
       // The lock check and the move share one transaction, so a page locked meanwhile still counts.
       await withTransaction(async (tx) => {
-        const folder = await tx.folder.findUniqueOrThrow({ where: { id: data.id } })
+        const folder = await folderOrGone(tx, data.id)
         const parentId = data.parentId === undefined ? folder.parentId : data.parentId
         if (parentId !== folder.parentId) {
           const all = await assertFolderMove(tx, folder, parentId)
@@ -740,18 +791,7 @@ export const procedures: AppApi = {
           })
           if (locked) throw new Error(lockedInFolderMessage(folder.name, locked.title, 'move'))
         }
-        await tx.folder.update({ where: { id: folder.id }, data: { parentId } })
-        const siblings = await tx.folder.findMany({
-          where: { spaceId: folder.spaceId, parentId },
-          orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }]
-        })
-        const rest = siblings.filter((item) => item.id !== folder.id)
-        const at = data.beforeId != null ? rest.findIndex((item) => item.id === data.beforeId) : -1
-        rest.splice(at < 0 ? rest.length : at, 0, folder)
-        for (const [index, item] of rest.entries()) {
-          if (item.sortOrder === index && item.id !== folder.id) continue
-          await tx.folder.update({ where: { id: item.id }, data: { sortOrder: index } })
-        }
+        await placeFolder(tx, folder, parentId, data.beforeId)
       })
     }
   },
@@ -824,20 +864,36 @@ export const procedures: AppApi = {
       return serializePage(page)
     },
     duplicate: async (input) => {
-      const data = idInput.parse(input)
-      const page = await getPrisma().page.findUniqueOrThrow({ where: { id: data.id } })
-      const copy = await getPrisma().page.create({
-        data: {
-          title: copyName(page.title),
-          type: page.type,
-          content: page.content,
-          description: page.description,
-          icon: page.icon,
-          iconColor: page.iconColor,
-          sortOrder: page.sortOrder,
-          spaceId: page.spaceId,
-          folderId: page.folderId
+      const data = z
+        .object({ id: z.string().min(1), folderId: placeId, beforeId: placeId })
+        .parse(input)
+      const copy = await withTransaction(async (tx) => {
+        const page = await pageOrGone(tx, data.id)
+        const placed = data.folderId !== undefined || data.beforeId !== undefined
+        const folderId = data.folderId === undefined ? page.folderId : data.folderId
+        if (data.folderId) {
+          assertFolderInSpace(
+            await tx.folder.findUnique({ where: { id: data.folderId } }),
+            page.spaceId,
+            'page'
+          )
         }
+        const copy = await tx.page.create({
+          data: {
+            title: copyName(page.title),
+            type: page.type,
+            content: page.content,
+            description: page.description,
+            icon: page.icon,
+            iconColor: page.iconColor,
+            sortOrder: page.sortOrder,
+            spaceId: page.spaceId,
+            folderId
+          }
+        })
+        if (!placed) return copy
+        await placePage(tx, copy, folderId, data.beforeId)
+        return tx.page.findUniqueOrThrow({ where: { id: copy.id } })
       })
       return serializePage(copy)
     },
@@ -886,7 +942,7 @@ export const procedures: AppApi = {
         })
         .parse(input)
       const page = await withTransaction(async (tx) => {
-        const previous = await tx.page.findUniqueOrThrow({ where: { id: data.id } })
+        const previous = await pageOrGone(tx, data.id)
         assertEditable(previous, data)
         if (data.type !== undefined) assertTypeChange(previous.type, data.type)
         if (
@@ -916,7 +972,7 @@ export const procedures: AppApi = {
     delete: async (input) => {
       const data = idInput.parse(input)
       await withTransaction(async (tx) => {
-        assertNotLocked(await tx.page.findUniqueOrThrow({ where: { id: data.id } }), 'delete')
+        assertNotLocked(await pageOrGone(tx, data.id), 'delete')
         await tx.page.update({
           where: { id: data.id },
           data: { deletedAt: new Date(), archived: false }
@@ -924,17 +980,38 @@ export const procedures: AppApi = {
       })
     },
     restore: async (input) => {
-      const data = idInput.parse(input)
+      const data = z
+        .object({
+          id: z.string().min(1),
+          archived: z.boolean().optional(),
+          updatedAt: z
+            .string()
+            .refine((value) => !Number.isNaN(Date.parse(value)), 'Invalid date')
+            .optional()
+        })
+        .parse(input)
       const page = await withTransaction(async (tx) => {
-        assertNotLocked(await tx.page.findUniqueOrThrow({ where: { id: data.id } }), 'restore')
-        return tx.page.update({ where: { id: data.id }, data: { deletedAt: null } })
+        const previous = await pageOrGone(tx, data.id)
+        assertNotLocked(previous, 'restore')
+        const undoing = data.archived !== undefined || data.updatedAt !== undefined
+        // An undo puts back what trashing changed, so it only applies to a page still in the trash.
+        if (undoing && !previous.deletedAt) throw new Error('That page is not in the trash.')
+        const updatedAt = data.updatedAt ? new Date(data.updatedAt) : null
+        return tx.page.update({
+          where: { id: data.id },
+          data: {
+            deletedAt: null,
+            ...(data.archived !== undefined ? { archived: data.archived } : {}),
+            ...(updatedAt && updatedAt.getTime() <= Date.now() ? { updatedAt } : {})
+          }
+        })
       })
       return serializePage(page)
     },
     purge: async (input) => {
       const data = idInput.parse(input)
       await withTransaction(async (tx) => {
-        assertNotLocked(await tx.page.findUniqueOrThrow({ where: { id: data.id } }), 'purge')
+        assertNotLocked(await pageOrGone(tx, data.id), 'purge')
         await tx.page.delete({ where: { id: data.id } })
       })
     },
@@ -1001,7 +1078,7 @@ export const procedures: AppApi = {
         .parse(input)
       // The lock check, the move, and the new order share one transaction.
       await withTransaction(async (tx) => {
-        const page = await tx.page.findUniqueOrThrow({ where: { id: data.id } })
+        const page = await pageOrGone(tx, data.id)
         assertNotLocked(page, 'move')
         const folderId = data.folderId === undefined ? page.folderId : data.folderId
         if (folderId) {
@@ -1011,18 +1088,7 @@ export const procedures: AppApi = {
             'page'
           )
         }
-        await tx.page.update({ where: { id: page.id }, data: { folderId } })
-        const siblings = await tx.page.findMany({
-          where: { spaceId: page.spaceId, folderId, archived: false, deletedAt: null },
-          orderBy: [{ sortOrder: 'asc' }, { title: 'asc' }]
-        })
-        const rest = siblings.filter((item) => item.id !== page.id)
-        const at = data.beforeId != null ? rest.findIndex((item) => item.id === data.beforeId) : -1
-        rest.splice(at < 0 ? rest.length : at, 0, page)
-        for (const [index, item] of rest.entries()) {
-          if (item.sortOrder === index && item.id !== page.id) continue
-          await tx.page.update({ where: { id: item.id }, data: { sortOrder: index } })
-        }
+        await placePage(tx, page, folderId, data.beforeId)
       })
     }
   },

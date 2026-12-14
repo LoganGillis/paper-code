@@ -77,6 +77,34 @@ export type SpaceTree = {
   trashedPages: PageSummary[]
 }
 
+/** A folder row as `folders.delete` removed it. */
+export type TrashedFolderRow = Appearance & {
+  id: string
+  name: string
+  parentId: string | null
+  sortOrder: number
+  createdAt: string
+}
+
+/** A page that sat under a trashed folder: where it was filed and how. */
+export type TrashedFolderPage = {
+  id: string
+  folderId: string
+  sortOrder: number
+  archived: boolean
+  /** True when it was already in the trash; restoring the folder leaves it there. */
+  trashed: boolean
+  updatedAt: string
+}
+
+/** What `folders.delete` removed, enough for `folders.restore` to put all of it back. */
+export type TrashedFolder = {
+  spaceId: string
+  /** The folder first, then its subfolders, parents before children. */
+  folders: TrashedFolderRow[]
+  pages: TrashedFolderPage[]
+}
+
 export type AppConfig = {
   name: string
   version: string
@@ -207,8 +235,16 @@ export type AppApi = {
       icon?: IconName
       iconColor?: IconColorId
     }) => Promise<FolderNode>
-    delete: (input: { id: string }) => Promise<void>
-    duplicate: (input: { id: string }) => Promise<FolderNode>
+    /** Trashes the folder's pages and removes it; the result puts it back with `restore`. */
+    delete: (input: { id: string }) => Promise<TrashedFolder>
+    /** Undoes a `delete`: the same folders, and each page still in the trash back in its place. */
+    restore: (input: TrashedFolder) => Promise<{ pages: number; missing: number }>
+    /** Copies the folder next to itself, or into `parentId` before `beforeId` when given. */
+    duplicate: (input: {
+      id: string
+      parentId?: string | null
+      beforeId?: string | null
+    }) => Promise<FolderNode>
     move: (input: {
       id: string
       parentId?: string | null
@@ -224,7 +260,12 @@ export type AppApi = {
       title: string
       content?: string
     }) => Promise<Page>
-    duplicate: (input: { id: string }) => Promise<Page>
+    /** Copies the page next to itself, or into `folderId` before `beforeId` when given. */
+    duplicate: (input: {
+      id: string
+      folderId?: string | null
+      beforeId?: string | null
+    }) => Promise<Page>
     /** Makes a copy of the page as another type, next to it. */
     convert: (input: { id: string; to: PageType }) => Promise<Page>
     update: (input: {
@@ -240,7 +281,8 @@ export type AppApi = {
       iconColor?: IconColorId
     }) => Promise<Page>
     delete: (input: { id: string }) => Promise<void>
-    restore: (input: { id: string }) => Promise<Page>
+    /** Takes the page out of the trash. An undo passes back what trashing it changed. */
+    restore: (input: { id: string; archived?: boolean; updatedAt?: string }) => Promise<Page>
     purge: (input: { id: string }) => Promise<void>
     move: (input: {
       id: string

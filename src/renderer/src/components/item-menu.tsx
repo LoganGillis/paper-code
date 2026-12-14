@@ -30,7 +30,8 @@ export function ItemMenu({
   deleteHint,
   deleteLabel,
   archiveHint,
-  className
+  className,
+  tabIndex
 }: {
   onDuplicate: () => void
   onCopy: () => void
@@ -48,6 +49,7 @@ export function ItemMenu({
   /** Overrides the delete item's label, e.g. "Delete space…" where nothing goes to the trash. */
   deleteLabel?: string
   className?: string
+  tabIndex?: number
 }): React.JSX.Element {
   return (
     <DropdownMenu>
@@ -61,6 +63,7 @@ export function ItemMenu({
             className
           )}
           aria-label="Item actions"
+          tabIndex={tabIndex}
           onClick={(event) => event.stopPropagation()}
         >
           <MoreHorizontal className="size-3.5" />
