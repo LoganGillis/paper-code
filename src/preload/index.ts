@@ -9,10 +9,10 @@ import {
 
 const flushers = new Set<() => Promise<void>>()
 
-// Main asks before a window closes or the app quits; it waits for `done` (or gives up).
-ipcRenderer.on('paper:flush-saves', () => {
-  void Promise.allSettled([...flushers].map((flush) => flush())).then(() => {
-    ipcRenderer.send('paper:flush-saves-done')
+// Main asks before a window closes or the app quits, then waits for `done` with its token.
+ipcRenderer.on('paper:flush-saves', (_event, token: unknown) => {
+  void Promise.allSettled([...flushers].map(async (flush) => flush())).then(() => {
+    ipcRenderer.send('paper:flush-saves-done', token)
   })
 })
 
@@ -47,18 +47,6 @@ const api = {
   },
   setTitle: (title: string): void => {
     ipcRenderer.send('paper:set-title', title)
-  },
-  onSpellContext: (
-    callback: (payload: { misspelledWord: string; suggestions: string[] }) => void
-  ): (() => void) => {
-    const listener = (
-      _event: unknown,
-      payload: { misspelledWord: string; suggestions: string[] }
-    ): void => callback(payload)
-    ipcRenderer.on('paper:spell-context', listener)
-    return () => {
-      ipcRenderer.removeListener('paper:spell-context', listener)
-    }
   },
   openOutput: (snapshot: OutputSnapshot): Promise<void> =>
     ipcRenderer.invoke('paper:output-open', snapshot),
