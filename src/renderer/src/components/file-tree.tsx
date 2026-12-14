@@ -7,6 +7,7 @@ import {
   CopyPlus,
   Folder,
   KeyRound,
+  Pencil,
   Plus,
   Columns2,
   SquareArrowOutUpRight,
@@ -33,6 +34,7 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuShortcut,
   ContextMenuSub,
   ContextMenuSubContent,
   ContextMenuSubTrigger,
@@ -46,9 +48,17 @@ import {
 import { api } from '@/lib/rpc'
 import { errorText, showError } from '@/lib/notify'
 import { dragFromSpace, readTreeDrop, writeTreeDrag } from '@/lib/tree-drag'
-import { wantsNewTab } from '@/lib/platform'
+import { isMac, wantsNewTab } from '@/lib/platform'
 import { useWorkspace } from '@/lib/workspace'
 import { EmptyState } from '@/components/empty-state'
+import { useTreeFocus, useTreeItem } from '@/lib/tree-focus'
+import { shortcutLabel, type TreeCommand } from '@/lib/tree-keys'
+import { rowKey } from '@/lib/tree-nav'
+
+function Shortcut({ command }: { command: TreeCommand }): React.JSX.Element | null {
+  const label = shortcutLabel(command, isMac())
+  return label ? <ContextMenuShortcut>{label}</ContextMenuShortcut> : null
+}
 
 function copyText(value: string): void {
   navigator.clipboard
@@ -100,11 +110,17 @@ function PageRow({
   }
   const active = selected?.id === page.id
   const [dropEdge, setDropEdge] = useState<'before' | 'after' | null>(null)
+  const item = useTreeItem(rowKey('page', page.id), {
+    level: depth + 2,
+    selected: active,
+    label: displayTitle(page.title)
+  })
 
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div
+          {...item.props}
           draggable={!page.locked}
           title={page.locked ? lockHint('move') : undefined}
           onDragStart={(event) => {
@@ -149,7 +165,7 @@ function PageRow({
             }
           }}
           className={cn(
-            'group relative flex h-9 items-center gap-1 rounded-md pr-1 text-[13px] transition-colors duration-150',
+            'tree-row group relative flex h-9 items-center gap-1 rounded-md pr-1 text-[13px] transition-colors duration-150',
             page.locked && 'select-none',
             active ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/70',
             dropEdge === 'before' &&
@@ -171,11 +187,13 @@ function PageRow({
             <IconPicker
               icon={page.icon}
               color={page.iconColor}
+              tabIndex={-1}
               onChange={(appearance) => void updatePageAppearance(page.id, appearance)}
             />
           )}
           <button
             type="button"
+            tabIndex={-1}
             className="flex min-w-0 flex-1 items-center text-left"
             onClick={(event) => {
               selectFolder(spaceId, page.folderId)
@@ -192,8 +210,10 @@ function PageRow({
             <EditableLabel
               value={displayTitle(page.title)}
               className="min-w-0 flex-1"
-              disabled={page.locked}
+              disabled={page.locked || Boolean(page.deletedAt)}
               maxLength={120}
+              editing={item.renaming}
+              onEditingChange={item.setRenaming}
               onCommit={(title) => void renamePage(page.id, title)}
             />
           </button>
@@ -205,6 +225,7 @@ function PageRow({
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-has-[[data-state=open]]:pointer-events-auto group-has-[[data-state=open]]:opacity-100">
               <ItemMenu
                 className="opacity-100"
+                tabIndex={-1}
                 onDuplicate={() => void duplicatePage(page.id)}
                 onCopy={() => copyPage(page.id)}
                 onArchive={
@@ -233,6 +254,7 @@ function PageRow({
         >
           <SquareArrowOutUpRight className="size-3.5" />
           Open in new tab
+          <Shortcut command="openNewTab" />
         </ContextMenuItem>
         <ContextMenuItem
           onSelect={() => {
@@ -241,10 +263,26 @@ function PageRow({
         >
           <Columns2 className="size-3.5" />
           Open beside
+          <Shortcut command="openBeside" />
         </ContextMenuItem>
+        {page.deletedAt ? null : (
+          <ContextMenuItem
+            disabled={page.locked}
+            onSelect={() => window.setTimeout(() => item.setRenaming(true))}
+          >
+            <Pencil className="size-3.5" />
+            Rename
+            {page.locked ? (
+              <LockHint>{lockHint('change')}</LockHint>
+            ) : (
+              <Shortcut command="rename" />
+            )}
+          </ContextMenuItem>
+        )}
         <ContextMenuItem onSelect={() => void duplicatePage(page.id)}>
           <CopyPlus className="size-3.5" />
           Duplicate
+          <Shortcut command="duplicate" />
         </ContextMenuItem>
         <ContextMenuItem onSelect={() => copyPage(page.id)}>
           <Copy className="size-3.5" />
@@ -271,7 +309,11 @@ function PageRow({
         >
           <Trash2 className="size-3.5" />
           {showTrash ? 'Delete forever' : 'Move to trash'}
-          {page.locked ? <LockHint>{lockHint(showTrash ? 'purge' : 'delete')}</LockHint> : null}
+          {page.locked ? (
+            <LockHint>{lockHint(showTrash ? 'purge' : 'delete')}</LockHint>
+          ) : (
+            <Shortcut command="trash" />
+          )}
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
@@ -301,25 +343,28 @@ function FolderRow({
     importCsv,
     pasteJsonFromClipboard
   } = useWorkspace()
-  const confirm = useConfirm()
   const lockedInside = firstLockedPage(folder)
   const into = { folderId: folder.id }
+  // It goes straight to the trash: Undo on the toast, or ⌘Z, puts all of it back.
   const removeFolder = async (): Promise<void> => {
-    const ok = await confirm({
-      title: 'Move this folder to the trash?',
-      description: `${folder.name} and every page inside it will move to the trash.`,
-      confirmLabel: 'Move to trash'
-    })
-    if (ok) await deleteFolder(folder.id)
+    await deleteFolder(folder.id)
   }
-  const [open, setOpen] = useState(true)
+  const { collapsed, setFolderOpen } = useTreeFocus()
+  const open = !collapsed.has(folder.id)
+  const setOpen = (next: boolean): void => setFolderOpen(folder.id, next)
   const active = activeFolderId === folder.id
+  const item = useTreeItem(rowKey('folder', folder.id), {
+    level: depth + 2,
+    expanded: open,
+    label: folder.name
+  })
 
   return (
     <div className={cn('flex flex-col', open && 'gap-1')}>
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
+            {...item.props}
             draggable={!lockedInside}
             title={lockedInside ? lockHint('move') : undefined}
             onDragStart={(event) => {
@@ -343,16 +388,17 @@ function FolderRow({
               }
             }}
             className={cn(
-              'group flex h-9 items-center gap-1 rounded-md pr-1 text-[13px] transition-colors duration-150',
+              'tree-row group flex h-9 items-center gap-1 rounded-md pr-1 text-[13px] transition-colors duration-150',
               active ? 'bg-accent/80' : 'hover:bg-accent/70'
             )}
             style={{ paddingLeft: 10 + depth * 12 }}
           >
             <button
               type="button"
+              tabIndex={-1}
               className="flex size-5 items-center justify-center text-muted-foreground"
               aria-label={open ? 'Collapse folder' : 'Expand folder'}
-              onClick={() => setOpen((value) => !value)}
+              onClick={() => setOpen(!open)}
             >
               {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
             </button>
@@ -360,16 +406,20 @@ function FolderRow({
               icon={folder.icon}
               color={folder.iconColor}
               variant="plain"
+              tabIndex={-1}
               onChange={(appearance) => void updateFolderAppearance(folder.id, appearance)}
             />
             <button
               type="button"
+              tabIndex={-1}
               className="flex min-w-0 flex-1 items-center text-left"
               onClick={() => selectFolder(spaceId, folder.id)}
             >
               <EditableLabel
                 value={folder.name}
                 maxLength={80}
+                editing={item.renaming}
+                onEditingChange={item.setRenaming}
                 onCommit={(name) => void renameFolder(folder.id, name)}
               />
             </button>
@@ -378,6 +428,7 @@ function FolderRow({
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-has-[[data-state=open]]:pointer-events-auto group-has-[[data-state=open]]:opacity-100">
                 <ItemMenu
                   className="opacity-100"
+                  tabIndex={-1}
                   onDuplicate={() => void duplicateFolder(folder.id)}
                   onCopy={() => copyText(folder.name)}
                   onDelete={() => void removeFolder()}
@@ -406,9 +457,15 @@ function FolderRow({
             </ContextMenuSubContent>
           </ContextMenuSub>
           <ContextMenuSeparator />
+          <ContextMenuItem onSelect={() => window.setTimeout(() => item.setRenaming(true))}>
+            <Pencil className="size-3.5" />
+            Rename
+            <Shortcut command="rename" />
+          </ContextMenuItem>
           <ContextMenuItem onSelect={() => void duplicateFolder(folder.id)}>
             <CopyPlus className="size-3.5" />
             Duplicate
+            <Shortcut command="duplicate" />
           </ContextMenuItem>
           <ContextMenuItem onSelect={() => copyText(folder.name)}>
             <Copy className="size-3.5" />
@@ -422,7 +479,11 @@ function FolderRow({
           >
             <Trash2 className="size-3.5" />
             Move to trash
-            {lockedInside ? <LockHint>{lockHint('delete')}</LockHint> : null}
+            {lockedInside ? (
+              <LockHint>{lockHint('delete')}</LockHint>
+            ) : (
+              <Shortcut command="trash" />
+            )}
           </ContextMenuItem>
         </ContextMenuContent>
       </ContextMenu>
@@ -536,14 +597,23 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
   }
   const [secretsOpen, setSecretsOpen] = useState(false)
   const open = openSpaceIds.includes(tree.space.id)
+  const item = useTreeItem(rowKey('space', tree.space.id), {
+    level: 1,
+    expanded: open,
+    label: tree.space.name
+  })
 
   return (
     <section className="flex flex-col gap-1 px-1.5">
       <ContextMenu>
         <ContextMenuTrigger asChild>
-          <div className="group flex h-10 items-center gap-1 rounded-lg px-1.5 transition-colors duration-150 hover:bg-accent/60">
+          <div
+            {...item.props}
+            className="tree-row group flex h-10 items-center gap-1 rounded-lg px-1.5 transition-colors duration-150 hover:bg-accent/60"
+          >
             <button
               type="button"
+              tabIndex={-1}
               className="flex size-5 items-center justify-center text-muted-foreground"
               aria-label={open ? 'Collapse space' : 'Expand space'}
               onClick={() => toggleSpace(tree.space.id)}
@@ -554,10 +624,12 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
               icon={tree.space.icon}
               color={tree.space.iconColor}
               variant="plain"
+              tabIndex={-1}
               onChange={(appearance) => void updateSpaceAppearance(tree.space.id, appearance)}
             />
             <button
               type="button"
+              tabIndex={-1}
               className="flex min-w-0 flex-1 items-center text-left"
               onClick={() => toggleSpace(tree.space.id)}
             >
@@ -565,6 +637,8 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
                 value={tree.space.name}
                 className="text-[13px] font-medium"
                 maxLength={80}
+                editing={item.renaming}
+                onEditingChange={item.setRenaming}
                 onCommit={(name) => void renameSpace(tree.space.id, name)}
               />
             </button>
@@ -574,6 +648,7 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
                   type="button"
                   variant="ghost"
                   size="icon"
+                  tabIndex={-1}
                   className="size-6 opacity-0 group-hover:opacity-100 data-[state=open]:opacity-100"
                   aria-label="New in this space"
                 >
@@ -591,6 +666,7 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
               </DropdownMenuContent>
             </DropdownMenu>
             <ItemMenu
+              tabIndex={-1}
               onSecrets={() => setSecretsOpen(true)}
               onDuplicate={() => void duplicateSpace(tree.space.id)}
               onCopy={() => copyText(tree.space.name)}
@@ -617,6 +693,11 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
           </ContextMenuItem>
           <ContextMenuItem onSelect={() => void importSpace()}>Import space</ContextMenuItem>
           <ContextMenuSeparator />
+          <ContextMenuItem onSelect={() => window.setTimeout(() => item.setRenaming(true))}>
+            <Pencil className="size-3.5" />
+            Rename
+            <Shortcut command="rename" />
+          </ContextMenuItem>
           <ContextMenuItem onSelect={() => void duplicateSpace(tree.space.id)}>
             <CopyPlus className="size-3.5" />
             Duplicate

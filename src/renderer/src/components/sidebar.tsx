@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Archive, BookOpen, Plus, Search, Settings, Trash2 } from 'lucide-react'
 import { SpaceSection } from '@/components/file-tree'
+import { TreeFocusProvider } from '@/components/tree-focus'
 import { SearchDialog } from '@/components/search-dialog'
 import { SettingsDialog } from '@/components/settings-dialog'
 import { Button } from '@/components/ui/button'
@@ -81,7 +82,7 @@ export function Sidebar(): React.JSX.Element {
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="flex flex-col gap-2 py-1.5">
+        <TreeFocusProvider>
           {spaces.length === 0 ? (
             <div className="flex min-h-[12rem] items-center justify-center px-4 text-center text-sm text-muted-foreground">
               Create a space to begin.
@@ -91,7 +92,7 @@ export function Sidebar(): React.JSX.Element {
               trees[space.id] ? <SpaceSection key={space.id} tree={trees[space.id]} /> : null
             )
           )}
-        </div>
+        </TreeFocusProvider>
       </ScrollArea>
 
       <div className="flex items-center justify-between px-2 py-2">
