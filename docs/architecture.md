@@ -3,28 +3,30 @@
 ## Processes
 
 ```
-┌─────────────┐   IPC RPC    ┌──────────────────┐
-│  Renderer   │ ───────────► │  Main            │
-│  React      │  desktop:rpc │  procedures.ts   │
-│  TipTap /   │              │  Prisma + SQLite │
-│  CodeMirror │ ◄─────────── │  sucrase + vm    │
-└─────────────┘   results    │  safeStorage     │
-                             └──────────────────┘
-        preload: window.api.invoke / onCloseTab
+┌─────────────┐   IPC RPC    ┌──────────────────┐  fork per run  ┌──────────────────┐
+│  Renderer   │ ───────────► │  Main            │ ─────────────► │  Script process  │
+│  React      │  desktop:rpc │  procedures.ts   │                │  utilityProcess  │
+│  TipTap /   │              │  Prisma + SQLite │                │  sucrase + vm    │
+│  CodeMirror │ ◄─────────── │  safeStorage     │ ◄───────────── │  $ prelude       │
+└─────────────┘   results    └──────────────────┘   RunResult    └──────────────────┘
+        preload: window.api.invoke, close-tab, output-window IPC
 ```
 
-- **electron-vite**: `src/main`, `src/preload`, `src/renderer`.
+- **electron-vite**: `src/main`, `src/preload`, `src/renderer`. Main builds two entries: `index` and `run-host` (the script process).
 - Renderer HMR is live. **Main and preload rebuild on file change but the running Electron process keeps the old main until restart.**
 - `titleBarStyle: 'hiddenInset'` (macOS), `trafficLightPosition: { x: 16, y: 16 }`. Windows/Linux: hidden + `titleBarOverlay`.
 - `⌘W` is intercepted in `before-input-event` and the File menu so the window does not close. Debounce ~80ms because menu + keydown can both fire.
 
 ## RPC
 
-`src/shared/api.ts` defines `AppApi`. `src/main/rpc.ts` splits `namespace.method` and calls `procedures[namespace][method]`. Unknown methods return `Unknown procedure: …` — usually a **stale main process**.
+`src/shared/api.ts` defines `AppApi`. `src/main/rpc.ts` checks the sender, then `rpc-dispatch.ts` looks up `procedures[namespace][method]`. Unknown methods return `Unknown procedure: …` — usually a **stale main process**.
+
+- Only paths in `RPC_PATHS` (`src/shared/rpc-paths.ts`) resolve, and only as own properties, so `__proto__` and friends never do.
+- Only windows registered with `trustRpcWindow` may call, and only from their top frame. Pop-out output windows are never trusted; they get their own output IPC (`output-window.ts`).
 
 Renderer wrapper: `src/renderer/src/lib/rpc.ts`.
 
-When adding a method: type, procedure, and `api` object must all exist. Then restart the app.
+When adding a method: the `AppApi` type, the procedure, the `RPC_PATHS` entry, and the `api` wrapper must all exist (typecheck fails if `RPC_PATHS` misses one). Then restart the app.
 
 ## Data
 
@@ -34,10 +36,14 @@ Prisma 7 + SQLite (`better-sqlite3`). Client generated to `src/generated/prisma`
 | --- | --- |
 | Space | Workspace, icon, `secretsExposed` |
 | Folder | Nested, `onDelete: Cascade` |
-| Page | `markdown` \| `javascript` \| `typescript` \| `csv` |
+| Page | `markdown` \| `javascript` \| `typescript` \| `csv` \| `json`; `archived`, `locked`, `deletedAt` (trash) |
+| PageVersion | Snapshots for version history |
+| RunRecord | Past runs of a script page (redacted) |
 | Secret | `valueEnc`, unique `(spaceId, key)` |
 
 Dev DB: `prisma/dev.db`. App config path from `app.getConfig()`.
+
+Migrations: the app never runs `prisma migrate`. `getPrisma` calls `applySqlMigrations` (`migrate.ts`), which applies each SQL folder in `prisma/migrations` the database has not recorded yet, one transaction per folder. Packaged apps check both `resources/prisma/migrations` and the copy bundled with main, because an NSIS update can leave old extra resources behind.
 
 `PageSummary` includes `updatedAt` so the desk can sort recent pages. Serializers live in `procedures.ts`.
 
@@ -56,6 +62,8 @@ Persistence (`localStorage`):
 - `paper.consoleHeight`
 - `paper.beside`
 - `paper.besideWidth`
+- `paper.pinnedTabs`
+- `paper.theme`
 - `paper.csvView.${pageId}`
 - `paper.chart.${pageId}`
 
@@ -79,15 +87,22 @@ Do not let CM’s default search panel show; use `FindBar`.
 
 ## Runner
 
-`src/main/runner.ts`
+Scripts never run in main or the renderer.
 
-1. Sucrase (`typescript` + `imports`, or just `imports`).
-2. `vm.runInNewContext` with `console` → log buffer, timers, `require` that resolves sibling pages.
-3. Timeout 8s, including thenables.
+1. `run.execute` (`procedures.ts`) loads live pages from every space, folders, and the secrets bag. Guide runs also get the hidden sample CSVs (`paper:guide:orders`, `paper:guide:products`). Markdown run blocks run as their parent page. If `pageId` is not a saved page in the space (the Guide), it synthesizes a stand-in page. Only a JS/TS page whose saved content matches the source gets a `RunRecord`.
+2. `run-pool.ts` forks `run-host.js` as an Electron `utilityProcess`, one per run, and posts the request. If the process cannot start, crashes, or exits early, the run fails with an error.
+3. `sandbox/host.ts` compiles with Sucrase (`typescript` + `imports`, or just `imports`) and runs the code in a fresh `vm` context made with `DONT_CONTEXTIFY`: no Node built-ins, no `require` from the host, no Wasm.
+4. The prelude (`sandbox/prelude.ts`, bundled by esbuild into `virtual:sandbox-prelude`) runs first in that context and installs `console`, timers, `require`, `$csv`, `$json`, `$Table`, the date helpers, and `$secret` / `$secrets`, all built from the context's own built-ins.
+5. The prelude reaches the host through one bridge function, and only JSON strings cross it (`sandbox/protocol.ts`): load a page, log, set or clear a timer, finish. Timers live on the host and fire back into the context.
+6. The run times out after 8s, including async work. `run-pool.ts` kills the process 500ms later if it has not answered.
 
-`run.execute` loads pages across spaces. `import` / `$csv` resolve **same-space** titles unless the spec is `SpaceName/Page title`. Guide runs also inject hidden sample CSVs (`paper:guide:orders`, `paper:guide:products`). If `pageId` is the Guide, it synthesizes a stand-in page.
+The result is the last expression, else `module.exports.default`, else the exports, awaited if it is a thenable. `console.log` of a `$Table` or an object also sends a table or a plain tree for the output panel.
 
-Secrets bag: current space always; other spaces only if `secretsExposed`. Current space wins key collisions. Installed via `installSecretHelpers` — `$secrets` inspect/toJSON shows names only.
+Resolution (`shared/helpers/csv.ts`): `import` / `require` / `$csv` / `$json` match titles in the **same space**. `Space/Title` reaches another space, `Space/Folder/Title` a folder, `Space//Title` the space root. A bare title that matches several pages resolves to the one in the script's own folder; otherwise it throws with each full path. CSV → `$Table`, JSON → parsed value, JS/TS → `module.exports`.
+
+Secrets bag: current space always; other spaces only if `secretsExposed`. Current space wins key collisions. `$secrets` inspect/toJSON shows names only. Secret values (3+ characters) are replaced with `$secret(NAME)` in logs, results, and errors, in the script process and again in main, before a run is stored or shown. Transformed values (sliced, encoded) cannot be caught.
+
+Script output can pop out into its own window (`output-window.ts`, `?paper=output`). That window only receives snapshots of a run; it cannot call RPC.
 
 ## Secrets storage
 

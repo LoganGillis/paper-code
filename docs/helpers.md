@@ -40,7 +40,7 @@ const also = $csv('orders')
 const other = $csv('Workshop/orders')
 ```
 
-`$csv(name)` prefers a file in the same folder.
+Names match titles in the same space. `Space/Title` reaches another space, `Space/Folder/Title` a folder, `Space//Title` the space root. When a bare title matches several pages, the one in the script's own folder wins; otherwise the error lists each full path.
 
 `$Table` / `$Table.fromCsv` / `$Table.fromRows`. Iterable, indexable (`table[0]`), not a real Array.
 
@@ -55,6 +55,18 @@ const other = $csv('Workshop/orders')
 | Out | `.toObjects()` `.toCsv()` |
 
 `.where` accepts `("col", value)`, `({ col: value })`, or `(row) => boolean`.
+
+## JSON
+
+A JSON page loads as its parsed value. Names resolve like CSV pages.
+
+```js
+import settings from 'settings'
+const same = $json('settings')
+const data = $json('Data.json') // the JSON page when a CSV is also titled "Data"
+```
+
+Empty or invalid JSON throws with the line and column.
 
 ## Secrets
 

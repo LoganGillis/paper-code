@@ -80,7 +80,7 @@ Block-level click-drag multi-select was tried and **removed**.
 
 ## Code pages
 
-CodeMirror 6. Sucrase + `vm` in main. Console under a resizable splitter.
+CodeMirror 6. Each run gets its own isolated script process (Sucrase + `vm`), never main. Console under a resizable splitter; it can pop out into its own window.
 
 - Run button uses `RUN_ACCENT[page.iconColor]`.
 - Output is selectable. `console.log` prints `$Date` as a readable string, not `$time(…)`.
@@ -96,6 +96,16 @@ Markdown `/chart` embeds the same renderer, pointing at a CSV page in the space.
 
 Sample data (seeded if missing): `Data/{orders,products,employees}` and `Helpers/{dates,csv,…}`. Helper demos are ensured at startup — if you do not see them, an old Electron process may still be running.
 
+## JSON pages
+
+CodeMirror with JSON highlighting. Toolbar: **Paste** and **Format**.
+
+- Paste reads the clipboard. Valid JSON goes in formatted. JSON that only parses loosely opens a preview first. Table-shaped text can become a new CSV page instead. Anything else offers **Paste as text**.
+- Format jumps to where invalid JSON breaks, and asks first when formatting would change the meaning.
+- Both show an **Undo** toast that only applies while the text is still what they wrote.
+- Scripts read a JSON page with `$json("name")` or `import data from "name"`.
+- **Open CSV or JSON** imports a file as a page of the matching type.
+
 ## Secrets
 
 Space **••• → Secrets**, not Settings.
@@ -107,7 +117,11 @@ Space **••• → Secrets**, not Settings.
 
 ## Settings
 
-Appearance only (system / light / dark).
+- **Appearance**: system / light / dark.
+- **Data**: export or import a full Paper backup (no secret values).
+- **Updates**: current version, check for updates, restart to update.
+
+No secrets here; they live on the space menu.
 
 ## Shortcuts
 
