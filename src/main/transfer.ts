@@ -22,8 +22,12 @@ import {
 
 const IMPORT_TIMEOUT_MS = 120_000
 
-function fileBody(type: PageType, content: string): string {
-  if (type === 'markdown') return docToMarkdown(content)
+function fileBody(
+  type: PageType,
+  content: string,
+  pageTitle: (pageId: string) => string | undefined
+): string {
+  if (type === 'markdown') return docToMarkdown(content, { pageTitle })
   return content
 }
 
@@ -76,6 +80,8 @@ export async function exportSpaceTo(spaceId: string, destRoot: string): Promise<
   })
 
   const folderById = new Map(space.folders.map((folder) => [folder.id, folder]))
+  const titleById = new Map(space.pages.map((page) => [page.id, page.title]))
+  const pageTitle = (id: string): string | undefined => titleById.get(id)
   const folderPath = new Map<string, string>()
   const used = new Set<string>()
 
@@ -131,7 +137,7 @@ export async function exportSpaceTo(spaceId: string, destRoot: string): Promise<
     const path = uniquePath(used, dir, safeSegment(page.title), extensionForType(type))
     const abs = target(path)
     await mkdir(dirname(abs), { recursive: true })
-    await writeFile(abs, fileBody(type, page.content), 'utf8')
+    await writeFile(abs, fileBody(type, page.content, pageTitle), 'utf8')
     manifest.pages.push({
       id: page.id,
       path,

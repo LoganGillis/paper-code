@@ -6,6 +6,7 @@ type EditableLabelProps = {
   className?: string
   /** When true, double-click does not start a rename (for example on a locked page). */
   disabled?: boolean
+  maxLength?: number
   onCommit: (value: string) => void
 }
 
@@ -13,6 +14,7 @@ export function EditableLabel({
   value,
   className,
   disabled = false,
+  maxLength,
   onCommit
 }: EditableLabelProps): React.JSX.Element {
   const [editing, setEditing] = useState(false)
@@ -40,6 +42,7 @@ export function EditableLabel({
   return (
     <input
       autoFocus
+      maxLength={maxLength}
       value={draft}
       className={cn(
         'min-w-0 flex-1 bg-transparent p-0 text-inherit outline-none placeholder:text-muted-foreground/70',
