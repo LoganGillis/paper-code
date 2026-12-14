@@ -1,5 +1,7 @@
-import { inspect } from 'node:util'
 import { headerNames, parseCsv, serializeCsv } from '../csv'
+
+// The renderer bundles this file, so it cannot import `node:util` for the symbol.
+const INSPECT = Symbol.for('nodejs.util.inspect.custom')
 
 export type Row = Record<string, unknown>
 export type AggName = 'sum' | 'mean' | 'min' | 'max' | 'count' | 'first' | 'last' | 'median'
@@ -489,7 +491,7 @@ export class $Table {
     return serializeCsv(grid)
   }
 
-  [inspect.custom](): string {
+  [INSPECT](): string {
     const columns = this.columns
     const preview = this.rows.slice(0, 8)
     const widths = columns.map((column) =>
