@@ -4,15 +4,6 @@ import { PAGE_TYPES } from '@shared/page-types'
 
 export type PagePool = { pages: Page[]; spaces: SpaceRef[]; folders: FolderRef[] }
 
-export type PageSpecs = {
-  /** Specs that `$csv("…")` resolves, one per CSV page. */
-  csv: string[]
-  /** Specs that `$json("…")` resolves, one per JSON page. */
-  json: string[]
-  /** Specs that `import … from "…"` resolves, for CSV and JSON pages. */
-  imports: Array<{ spec: string; kind: 'CSV' | 'JSON' }>
-}
-
 /** Every live page and folder in `trees`, shaped for `resolvePage`. */
 export function pagePool(trees: Record<string, SpaceTree>): PagePool {
   const pool: PagePool = { pages: [], spaces: [], folders: [] }
@@ -98,29 +89,6 @@ export function pageSpec(
   return tries.find((spec) => resolvesTo(spec, page, from, pool, types)) ?? full
 }
 
-/** Completion specs for the CSV and JSON pages a script on `from` can load. */
-export function pageSpecs(pool: PagePool, from: Page): PageSpecs {
-  const pages = pool.pages
-    .filter((page) => (page.type === 'csv' || page.type === 'json') && page.id !== from.id)
-    .sort(
-      (a, b) =>
-        Number(b.spaceId === from.spaceId) - Number(a.spaceId === from.spaceId) ||
-        a.title.localeCompare(b.title)
-    )
-  return {
-    csv: pages
-      .filter((page) => page.type === 'csv')
-      .map((page) => pageSpec(page, from, pool, ['csv'])),
-    json: pages
-      .filter((page) => page.type === 'json')
-      .map((page) => pageSpec(page, from, pool, ['json'])),
-    imports: pages.map((page) => ({
-      spec: pageSpec(page, from, pool),
-      kind: page.type === 'csv' ? ('CSV' as const) : ('JSON' as const)
-    }))
-  }
-}
-
 /** The page types a spec at `pos` may load: `$csv("…")` only CSV, `$json("…")` only JSON. */
 export function specTypes(source: string, pos: number): PageType[] | undefined {
   const lineStart = source.lastIndexOf('\n', pos - 1) + 1
@@ -128,9 +96,4 @@ export function specTypes(source: string, pos: number): PageType[] | undefined {
   if (/\$csv\(\s*['"`][^'"`\n]*['"`]?$/.test(head)) return ['csv']
   if (/\$json\(\s*['"`][^'"`\n]*['"`]?$/.test(head)) return ['json']
   return undefined
-}
-
-/** `spec` written inside a string literal that `quote` delimits. */
-export function quoteSpec(spec: string, quote: string): string {
-  return spec.replace(/\\/g, '\\\\').split(quote).join(`\\${quote}`)
 }
