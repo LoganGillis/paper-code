@@ -86,7 +86,12 @@ export function writeRunBlock(
 export function blockTitle(source: string): string {
   const line = source.split('\n').find((row) => row.trim())
   if (!line) return 'Script'
-  return line.replace(/^\/\/\s*/, '').trim().slice(0, 48) || 'Script'
+  return (
+    line
+      .replace(/^\/\/\s*/, '')
+      .trim()
+      .slice(0, 48) || 'Script'
+  )
 }
 
 export function buildBlockPage(

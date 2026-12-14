@@ -89,7 +89,10 @@ const TextColor = Mark.create({
 const UnderlineMark = Mark.create({
   name: 'underline',
   parseHTML() {
-    return [{ tag: 'u' }, { style: 'text-decoration', getAttrs: (value) => value === 'underline' && null }]
+    return [
+      { tag: 'u' },
+      { style: 'text-decoration', getAttrs: (value) => value === 'underline' && null }
+    ]
   },
   renderHTML() {
     return ['u', 0]
@@ -579,160 +582,163 @@ export function MarkdownEditor({
           <EditorContent editor={editor} />
         </div>
       ) : (
-      <ContextMenu>
-        <ContextMenuTrigger asChild>
-          <div spellCheck={spellcheck}>
-            <EditorContent editor={editor} />
-          </div>
-        </ContextMenuTrigger>
-        <ContextMenuContent className="w-auto min-w-0 p-1.5">
-          {spell.suggestions.length > 0 || spell.misspelledWord ? (
-            <>
-              {spell.suggestions.map((word) => (
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <div spellCheck={spellcheck}>
+              <EditorContent editor={editor} />
+            </div>
+          </ContextMenuTrigger>
+          <ContextMenuContent className="w-auto min-w-0 p-1.5">
+            {spell.suggestions.length > 0 || spell.misspelledWord ? (
+              <>
+                {spell.suggestions.map((word) => (
+                  <ContextMenuItem
+                    key={word}
+                    onSelect={() => {
+                      document.execCommand('insertText', false, word)
+                    }}
+                  >
+                    {word}
+                  </ContextMenuItem>
+                ))}
+                {spell.misspelledWord ? (
+                  <ContextMenuItem
+                    onSelect={() => void api.app.addToDictionary({ word: spell.misspelledWord })}
+                  >
+                    Add to dictionary
+                  </ContextMenuItem>
+                ) : null}
+                <ContextMenuSeparator />
+              </>
+            ) : null}
+            <div className="flex items-center gap-0.5">
+              <ContextMenuItem
+                disabled={readOnly}
+                className={cn(
+                  'size-8 justify-center p-0 font-serif text-[15px] font-bold',
+                  editor?.isActive('bold') && 'bg-accent'
+                )}
+                onSelect={() => editor?.chain().focus().toggleBold().run()}
+              >
+                B
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={readOnly}
+                className={cn(
+                  'size-8 justify-center p-0 font-serif text-[15px] italic',
+                  editor?.isActive('italic') && 'bg-accent'
+                )}
+                onSelect={() => editor?.chain().focus().toggleItalic().run()}
+              >
+                I
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={readOnly}
+                className={cn(
+                  'size-8 justify-center p-0 font-serif text-[15px] underline decoration-[1.5px] underline-offset-2',
+                  editor?.isActive('underline') && 'bg-accent'
+                )}
+                onSelect={() => editor?.chain().focus().toggleMark('underline').run()}
+              >
+                U
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={readOnly}
+                className={cn(
+                  'size-8 justify-center p-0 font-serif text-[15px] line-through',
+                  editor?.isActive('strike') && 'bg-accent'
+                )}
+                onSelect={() => editor?.chain().focus().toggleStrike().run()}
+              >
+                S
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={readOnly}
+                className={cn(
+                  'size-8 justify-center p-0 font-mono text-[13px]',
+                  editor?.isActive('code') && 'bg-accent'
+                )}
+                onSelect={() => editor?.chain().focus().toggleCode().run()}
+              >
+                {'</>'}
+              </ContextMenuItem>
+            </div>
+            <div className="mt-1 flex items-center justify-between">
+              {TEXT_COLORS.map((item) => (
                 <ContextMenuItem
-                  key={word}
+                  key={`fg-${item.label}`}
+                  disabled={readOnly}
+                  title={item.label}
+                  className="size-6 justify-center rounded-md p-0"
                   onSelect={() => {
-                    document.execCommand('insertText', false, word)
+                    if (!editor) return
+                    if (!item.value) editor.chain().focus().unsetMark('textColor').run()
+                    else editor.chain().focus().setMark('textColor', { color: item.value }).run()
                   }}
                 >
-                  {word}
+                  <span
+                    className="flex size-4 items-center justify-center rounded-full text-[10px] font-semibold"
+                    style={{
+                      color: item.value || 'var(--foreground)',
+                      boxShadow:
+                        'inset 0 0 0 1px color-mix(in oklab, var(--foreground) 18%, transparent)'
+                    }}
+                  >
+                    A
+                  </span>
                 </ContextMenuItem>
               ))}
-              {spell.misspelledWord ? (
+            </div>
+            <div className="mt-0.5 flex items-center justify-between">
+              {HIGHLIGHT_COLORS.map((item) => (
                 <ContextMenuItem
-                  onSelect={() => void api.app.addToDictionary({ word: spell.misspelledWord })}
+                  key={`bg-${item.label}`}
+                  disabled={readOnly}
+                  title={item.label}
+                  className="size-6 justify-center rounded-md p-0"
+                  onSelect={() => {
+                    if (!editor) return
+                    if (!item.value) editor.chain().focus().unsetMark('highlightColor').run()
+                    else
+                      editor.chain().focus().setMark('highlightColor', { color: item.value }).run()
+                  }}
                 >
-                  Add to dictionary
+                  <span
+                    className="size-4 rounded-sm"
+                    style={{
+                      background: item.value || 'transparent',
+                      boxShadow:
+                        'inset 0 0 0 1px color-mix(in oklab, var(--foreground) 18%, transparent)'
+                    }}
+                  />
                 </ContextMenuItem>
-              ) : null}
-              <ContextMenuSeparator />
-            </>
-          ) : null}
-          <div className="flex items-center gap-0.5">
-            <ContextMenuItem
-              disabled={readOnly}
-              className={cn(
-                'size-8 justify-center p-0 font-serif text-[15px] font-bold',
-                editor?.isActive('bold') && 'bg-accent'
-              )}
-              onSelect={() => editor?.chain().focus().toggleBold().run()}
-            >
-              B
-            </ContextMenuItem>
-            <ContextMenuItem
-              disabled={readOnly}
-              className={cn(
-                'size-8 justify-center p-0 font-serif text-[15px] italic',
-                editor?.isActive('italic') && 'bg-accent'
-              )}
-              onSelect={() => editor?.chain().focus().toggleItalic().run()}
-            >
-              I
-            </ContextMenuItem>
-            <ContextMenuItem
-              disabled={readOnly}
-              className={cn(
-                'size-8 justify-center p-0 font-serif text-[15px] underline decoration-[1.5px] underline-offset-2',
-                editor?.isActive('underline') && 'bg-accent'
-              )}
-              onSelect={() => editor?.chain().focus().toggleMark('underline').run()}
-            >
-              U
-            </ContextMenuItem>
-            <ContextMenuItem
-              disabled={readOnly}
-              className={cn(
-                'size-8 justify-center p-0 font-serif text-[15px] line-through',
-                editor?.isActive('strike') && 'bg-accent'
-              )}
-              onSelect={() => editor?.chain().focus().toggleStrike().run()}
-            >
-              S
-            </ContextMenuItem>
-            <ContextMenuItem
-              disabled={readOnly}
-              className={cn(
-                'size-8 justify-center p-0 font-mono text-[13px]',
-                editor?.isActive('code') && 'bg-accent'
-              )}
-              onSelect={() => editor?.chain().focus().toggleCode().run()}
-            >
-              {'</>'}
-            </ContextMenuItem>
-          </div>
-          <div className="mt-1 flex items-center justify-between">
-            {TEXT_COLORS.map((item) => (
+              ))}
+            </div>
+            <ContextMenuSeparator className="-mx-1.5 my-1.5" />
+            <div className="flex items-center">
               <ContextMenuItem
-                key={`fg-${item.label}`}
-                disabled={readOnly}
-                title={item.label}
-                className="size-6 justify-center rounded-md p-0"
-                onSelect={() => {
-                  if (!editor) return
-                  if (!item.value) editor.chain().focus().unsetMark('textColor').run()
-                  else editor.chain().focus().setMark('textColor', { color: item.value }).run()
-                }}
+                className="h-7 flex-1 justify-center px-0"
+                onSelect={() => document.execCommand('copy')}
               >
-                <span
-                  className="flex size-4 items-center justify-center rounded-full text-[10px] font-semibold"
-                  style={{
-                    color: item.value || 'var(--foreground)',
-                    boxShadow: 'inset 0 0 0 1px color-mix(in oklab, var(--foreground) 18%, transparent)'
-                  }}
-                >
-                  A
-                </span>
+                Copy
               </ContextMenuItem>
-            ))}
-          </div>
-          <div className="mt-0.5 flex items-center justify-between">
-            {HIGHLIGHT_COLORS.map((item) => (
               <ContextMenuItem
-                key={`bg-${item.label}`}
+                className="h-7 flex-1 justify-center px-0"
                 disabled={readOnly}
-                title={item.label}
-                className="size-6 justify-center rounded-md p-0"
-                onSelect={() => {
-                  if (!editor) return
-                  if (!item.value) editor.chain().focus().unsetMark('highlightColor').run()
-                  else editor.chain().focus().setMark('highlightColor', { color: item.value }).run()
-                }}
+                onSelect={() => document.execCommand('cut')}
               >
-                <span
-                  className="size-4 rounded-sm"
-                  style={{
-                    background: item.value || 'transparent',
-                    boxShadow: 'inset 0 0 0 1px color-mix(in oklab, var(--foreground) 18%, transparent)'
-                  }}
-                />
+                Cut
               </ContextMenuItem>
-            ))}
-          </div>
-          <ContextMenuSeparator className="-mx-1.5 my-1.5" />
-          <div className="flex items-center">
-            <ContextMenuItem
-              className="h-7 flex-1 justify-center px-0"
-              onSelect={() => document.execCommand('copy')}
-            >
-              Copy
-            </ContextMenuItem>
-            <ContextMenuItem
-              className="h-7 flex-1 justify-center px-0"
-              disabled={readOnly}
-              onSelect={() => document.execCommand('cut')}
-            >
-              Cut
-            </ContextMenuItem>
-            <ContextMenuItem
-              className="h-7 flex-1 justify-center px-0"
-              disabled={readOnly}
-              onSelect={() => document.execCommand('paste')}
-            >
-              Paste
-            </ContextMenuItem>
-          </div>
-        </ContextMenuContent>
-      </ContextMenu>
+              <ContextMenuItem
+                className="h-7 flex-1 justify-center px-0"
+                disabled={readOnly}
+                onSelect={() => document.execCommand('paste')}
+              >
+                Paste
+              </ContextMenuItem>
+            </div>
+          </ContextMenuContent>
+        </ContextMenu>
       )}
       {!readOnly && menu && menu.kind === 'slash' && slashMatches.length > 0 ? (
         <div

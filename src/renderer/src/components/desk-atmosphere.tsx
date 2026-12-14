@@ -22,9 +22,7 @@ function paintWaves(ctx: CanvasRenderingContext2D, t: number): void {
       const y =
         mid +
         Math.sin(nx * Math.PI * 2 * layer.cycles + t * layer.speed) * amp +
-        Math.sin(nx * Math.PI * 2 * layer.cycles * 1.65 + t * layer.speed * 0.55 + 1.1) *
-          amp *
-          0.38
+        Math.sin(nx * Math.PI * 2 * layer.cycles * 1.65 + t * layer.speed * 0.55 + 1.1) * amp * 0.38
       ctx.lineTo(x, y)
     }
     ctx.lineTo(w, h)
@@ -100,10 +98,7 @@ export function DeskAtmosphere({ active = true }: { active?: boolean }): React.J
       <div className="absolute -top-24 -right-16 size-72 rounded-full border border-foreground/6 opacity-50">
         <div className="desk-spin-slow absolute inset-6 rounded-full border border-dashed border-foreground/8" />
       </div>
-      <canvas
-        ref={canvasRef}
-        className="absolute inset-x-0 bottom-0 h-40 w-full text-foreground"
-      />
+      <canvas ref={canvasRef} className="absolute inset-x-0 bottom-0 h-40 w-full text-foreground" />
     </div>
   )
 }

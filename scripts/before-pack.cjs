@@ -41,7 +41,9 @@ exports.default = async function beforePack(context) {
   if (!arch) throw new Error(`beforePack: unknown arch ${String(context.arch)}`)
   if (!platform) throw new Error('beforePack: missing electronPlatformName')
 
-  const electronVersion = createRequire(path.join(process.cwd(), 'package.json'))('electron/package.json').version
+  const electronVersion = createRequire(path.join(process.cwd(), 'package.json'))(
+    'electron/package.json'
+  ).version
   const cwd = sqliteDir()
 
   if (platform === process.platform) {
