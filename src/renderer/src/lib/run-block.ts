@@ -1,4 +1,5 @@
 import type { Page, PageType } from '@shared/api'
+import { isGuidePageId } from '@shared/guide-data'
 
 export const BLOCK_PAGE_PREFIX = 'paper:block/'
 
@@ -65,22 +66,20 @@ export function writeRunBlock(
   patch: { source?: string; language?: 'javascript' | 'typescript' }
 ): string | null {
   const doc = parseDoc(content)
-  let found = false
-  const walk = (node: DocNode): void => {
+  // Only the first match: a copy that still shares the id must not be overwritten too.
+  const walk = (node: DocNode): boolean => {
     if (node.type === 'runnableCode' && String(node.attrs?.blockId ?? '') === blockId) {
-      found = true
       if (patch.language) {
         node.attrs = { ...node.attrs, language: patch.language, blockId }
       }
       if (patch.source !== undefined) {
         node.content = patch.source ? [{ type: 'text', text: patch.source }] : []
       }
-      return
+      return true
     }
-    for (const child of node.content ?? []) walk(child)
+    return (node.content ?? []).some(walk)
   }
-  walk(doc)
-  return found ? JSON.stringify(doc) : null
+  return walk(doc) ? JSON.stringify(doc) : null
 }
 
 export function blockTitle(source: string): string {
@@ -115,7 +114,7 @@ export function buildBlockPage(
     sortOrder: 0,
     archived: false,
     deletedAt: null,
-    locked: false,
+    locked: parent.locked || isGuidePageId(parent.id),
     spellcheck: false,
     createdAt: now,
     updatedAt: now

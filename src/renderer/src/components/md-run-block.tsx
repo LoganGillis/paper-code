@@ -5,6 +5,7 @@ import type { ReactNodeViewProps } from '@tiptap/react'
 import { Maximize2, PanelBottom, SquareArrowOutUpRight } from 'lucide-react'
 import { CodeEditor } from '@/components/code-editor'
 import { Button } from '@/components/ui/button'
+import { uniqueBlockIdsPlugin } from '@/lib/block-ids'
 import { newBlockId } from '@/lib/run-block'
 import { getRunContext } from '@/lib/run-context'
 import { useWorkspace } from '@/lib/workspace'
@@ -55,6 +56,10 @@ export const RunnableCode = Node.create({
     return ['pre', mergeAttributes(HTMLAttributes, { 'data-type': 'runnableCode' }), 0]
   },
 
+  addProseMirrorPlugins() {
+    return [uniqueBlockIdsPlugin()]
+  },
+
   addNodeView() {
     return ReactNodeViewRenderer(RunnableCodeView)
   }
@@ -75,11 +80,17 @@ function RunnableCodeView({
   const { pagesById, openRunBlock } = useWorkspace()
   const accent = pagesById[pageId]?.iconColor ?? 'slate'
   const source = node.textContent
+  const [fallbackId] = useState(newBlockId)
+  const blockId = String(node.attrs.blockId || '') || fallbackId
+
+  // A read-only doc is never written to; the id then only lives in this view.
+  const keepBlockId = (): void => {
+    if (canEdit && node.attrs.blockId !== blockId) updateAttributes({ blockId })
+  }
 
   const openFull = (newTab = false): void => {
     if (!pageId || !spaceId) return
-    const blockId = String(node.attrs.blockId || '') || newBlockId()
-    if (!node.attrs.blockId) updateAttributes({ blockId })
+    keepBlockId()
     openRunBlock({
       pageId,
       spaceId,
@@ -100,7 +111,6 @@ function RunnableCodeView({
     [canEdit, editor, getPos, node.nodeSize, node.textContent]
   )
 
-  const [blockId] = useState(() => String(node.attrs.blockId || '') || newBlockId())
   const output = usePopoutOutput(
     {
       key: `run-block:${pageId}:${blockId}`,
@@ -154,7 +164,7 @@ function RunnableCodeView({
             className="size-6 text-muted-foreground [&_svg]:size-3.5"
             aria-label={output.popped ? 'Show output window' : 'Pop out output'}
             onClick={() => {
-              if (node.attrs.blockId !== blockId) updateAttributes({ blockId })
+              keepBlockId()
               if (output.popped) output.show()
               else output.pop()
             }}
@@ -174,6 +184,8 @@ function RunnableCodeView({
           compact
           readOnly={!canEdit}
           active
+          pageId={pageId}
+          spaceId={spaceId}
           accent={accent}
           language={language}
           value={source}

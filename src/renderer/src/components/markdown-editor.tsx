@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { EditorContent, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
 import Typography from '@tiptap/extension-typography'
 import type { Editor } from '@tiptap/react'
-import { TextSelection } from '@tiptap/pm/state'
+import { getSchema, type AnyExtension } from '@tiptap/core'
+import type { Schema } from '@tiptap/pm/model'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
+import type { EditorProps } from '@tiptap/pm/view'
 import {
   CaseSensitive,
   ChartColumn,
@@ -18,7 +21,6 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Mark, mergeAttributes } from '@tiptap/core'
 import { ChartEmbed } from '@/components/md-chart-embed'
 import { CsvEmbed } from '@/components/md-csv-embed'
 import { PageLink } from '@/components/md-page-link'
@@ -32,8 +34,20 @@ import {
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
 import { PagePickList } from '@/components/page-picker'
+import { fixDuplicateBlockIds } from '@/lib/block-ids'
+import { createEchoGuard } from '@/lib/echo-guard'
+import {
+  HIGHLIGHT_COLORS,
+  TEXT_COLORS,
+  cleanPastedSlice,
+  loadDoc,
+  withoutBlockIds
+} from '@/lib/markdown-doc'
+import { HighlightColor, TextColor, UnderlineMark } from '@/lib/markdown-marks'
+import { errorText, showError } from '@/lib/notify'
 import { filterPageHits } from '@/lib/pages'
 import { setRunContext } from '@/lib/run-context'
+import { wordAt } from '@/lib/spell-word'
 import { cn } from '@/lib/utils'
 import { useWorkspace } from '@/lib/workspace'
 import { api } from '@/lib/rpc'
@@ -47,78 +61,53 @@ type SlashItem = {
   run: (editor: Editor) => void
 }
 
-const TEXT_COLORS = [
-  { label: 'Ink', value: '' },
-  { label: 'Rose', value: 'oklch(0.48 0.1 12)' },
-  { label: 'Amber', value: 'oklch(0.5 0.08 75)' },
-  { label: 'Sage', value: 'oklch(0.42 0.06 140)' },
-  { label: 'Sky', value: 'oklch(0.42 0.07 230)' },
-  { label: 'Lilac', value: 'oklch(0.45 0.08 310)' }
-]
+type Menu = {
+  query: string
+  from: number
+  to: number
+  index: number
+  top: number
+  left: number
+  kind: 'slash' | 'wiki'
+}
 
-const HIGHLIGHT_COLORS = [
-  { label: 'None', value: '' },
-  { label: 'Rose', value: 'oklch(0.93 0.035 12)' },
-  { label: 'Amber', value: 'oklch(0.95 0.045 90)' },
-  { label: 'Sage', value: 'oklch(0.94 0.03 140)' },
-  { label: 'Sky', value: 'oklch(0.94 0.03 230)' },
-  { label: 'Lilac', value: 'oklch(0.94 0.03 310)' }
-]
+type SpellHit = { word: string; from: number; to: number; suggestions: string[] }
 
-const TextColor = Mark.create({
-  name: 'textColor',
-  addAttributes() {
-    return {
-      color: { default: null }
-    }
-  },
-  parseHTML() {
-    return [
-      {
-        style: 'color',
-        getAttrs: (value) => (typeof value === 'string' && value ? { color: value } : false)
-      }
-    ]
-  },
-  renderHTML({ HTMLAttributes }) {
-    if (!HTMLAttributes.color) return ['span', 0]
-    return ['span', mergeAttributes({ style: `color: ${HTMLAttributes.color}` }), 0]
+function editorExtensions(compact: boolean, placeholder: string): AnyExtension[] {
+  const base = [
+    StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
+    Typography,
+    Placeholder.configure({ placeholder })
+  ]
+  if (compact) return base
+  return [
+    ...base,
+    RunnableCode,
+    CsvEmbed,
+    ChartEmbed,
+    PageLink,
+    ScriptRun,
+    TextColor,
+    HighlightColor,
+    UnderlineMark
+  ]
+}
+
+const schemas = new Map<boolean, Schema>()
+
+// Built once per variant so stored docs can be checked before an editor exists.
+function schemaFor(compact: boolean): Schema {
+  let schema = schemas.get(compact)
+  if (!schema) {
+    schema = getSchema(editorExtensions(compact, ''))
+    schemas.set(compact, schema)
   }
-})
+  return schema
+}
 
-const UnderlineMark = Mark.create({
-  name: 'underline',
-  parseHTML() {
-    return [
-      { tag: 'u' },
-      { style: 'text-decoration', getAttrs: (value) => value === 'underline' && null }
-    ]
-  },
-  renderHTML() {
-    return ['u', 0]
-  }
-})
-
-const HighlightColor = Mark.create({
-  name: 'highlightColor',
-  addAttributes() {
-    return {
-      color: { default: null }
-    }
-  },
-  parseHTML() {
-    return [
-      {
-        style: 'background-color',
-        getAttrs: (value) => (typeof value === 'string' && value ? { color: value } : false)
-      }
-    ]
-  },
-  renderHTML({ HTMLAttributes }) {
-    if (!HTMLAttributes.color) return ['span', 0]
-    return ['span', mergeAttributes({ style: `background-color: ${HTMLAttributes.color}` }), 0]
-  }
-})
+function insideGrid(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('[data-csv-grid]') !== null
+}
 
 const slashItems: SlashItem[] = [
   {
@@ -217,19 +206,6 @@ const slashItems: SlashItem[] = [
   }
 ]
 
-function parseDoc(content: string): object {
-  try {
-    const parsed = JSON.parse(content) as unknown
-    if (parsed && typeof parsed === 'object') return parsed
-  } catch {
-    // Treat leftover plain text as a paragraph.
-  }
-  return {
-    type: 'doc',
-    content: [{ type: 'paragraph', content: content ? [{ type: 'text', text: content }] : [] }]
-  }
-}
-
 function slashQuery(editor: Editor): { query: string; from: number; to: number } | null {
   const { $from } = editor.state.selection
   if ($from.parent.type.name !== 'paragraph') return null
@@ -276,79 +252,87 @@ export function MarkdownEditor({
   spellcheck?: boolean
 }): React.JSX.Element {
   const { trees } = useWorkspace()
-  const [spell, setSpell] = useState<{ misspelledWord: string; suggestions: string[] }>({
-    misspelledWord: '',
-    suggestions: []
-  })
-
-  useEffect(() => {
-    return window.api?.onSpellContext?.((payload) => setSpell(payload))
-  }, [])
+  const [initial] = useState(() => loadDoc(content, schemaFor(compact)))
+  const [problem, setProblem] = useState<string | null>(initial.problem)
+  const [echo] = useState(() => createEchoGuard(content))
+  const editable = !readOnly && !problem
+  const extensions = useMemo(() => editorExtensions(compact, placeholder), [compact, placeholder])
+  const [spell, setSpell] = useState<SpellHit | null>(null)
   const [findOpen, setFindOpen] = useState(false)
   const [findQuery, setFindQuery] = useState('')
   const [findIndex, setFindIndex] = useState(0)
   const [matchCase, setMatchCase] = useState(false)
-  const [menu, setMenu] = useState<{
-    query: string
-    from: number
-    to: number
-    index: number
-    top: number
-    left: number
-    kind: 'slash' | 'wiki'
-  } | null>(null)
+  const [menu, setMenu] = useState<Menu | null>(null)
+  const activeRef = useRef(active)
+  const menuKeysRef = useRef<(event: KeyboardEvent) => boolean>(() => false)
 
-  const editor = useEditor({
-    extensions: compact
-      ? [
-          StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
-          Typography,
-          Placeholder.configure({ placeholder })
-        ]
-      : [
-          StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
-          Typography,
-          Placeholder.configure({ placeholder }),
-          RunnableCode,
-          CsvEmbed,
-          ChartEmbed,
-          PageLink,
-          ScriptRun,
-          TextColor,
-          HighlightColor,
-          UnderlineMark
-        ],
-    content: parseDoc(content),
-    editable: !readOnly,
-    editorProps: {
+  // The slash and [[ menus follow the caret, and only while this editor has focus in the open pane.
+  const refreshMenu = (instance: Editor): void => {
+    if (!activeRef.current || !instance.isEditable || !instance.view.hasFocus()) {
+      setMenu(null)
+      return
+    }
+    const slash = slashQuery(instance)
+    const wiki = compact ? null : wikiQuery(instance)
+    const next = slash
+      ? { ...slash, kind: 'slash' as const }
+      : wiki
+        ? { ...wiki, kind: 'wiki' as const }
+        : null
+    if (!next) {
+      setMenu(null)
+      return
+    }
+    const coords = instance.view.coordsAtPos(next.to)
+    const parent = instance.view.dom.getBoundingClientRect()
+    setMenu((current) => ({
+      ...next,
+      index:
+        current?.kind === next.kind && current.from === next.from && current.query === next.query
+          ? current.index
+          : 0,
+      top: coords.bottom - parent.top + 6,
+      left: coords.left - parent.left
+    }))
+  }
+
+  const editorProps = useMemo<EditorProps>(
+    () => ({
       attributes: {
         class: compact ? 'tiptap tiptap-compact px-0.5' : 'tiptap min-h-[50vh] px-1'
-      }
+      },
+      handleKeyDown: (_view, event) => menuKeysRef.current(event),
+      // An embedded CSV grid handles its own clicks; ProseMirror selecting the node steals focus.
+      handleDOMEvents: { mousedown: (_view, event) => insideGrid(event.target) },
+      transformPasted: (slice) => cleanPastedSlice(slice)
+    }),
+    [compact]
+  )
+
+  const editor = useEditor({
+    extensions,
+    content: initial.doc,
+    editable,
+    editorProps,
+    onCreate: ({ editor: instance }) => {
+      const fix = fixDuplicateBlockIds(instance.state)
+      if (fix) instance.view.dispatch(fix.setMeta('addToHistory', false))
     },
-    onUpdate: ({ editor: instance }) => {
-      if (readOnly) return
-      onChange(JSON.stringify(instance.getJSON()))
-      const slash = slashQuery(instance)
-      const wiki = compact ? null : wikiQuery(instance)
-      const next = slash
-        ? { ...slash, kind: 'slash' as const }
-        : wiki
-          ? { ...wiki, kind: 'wiki' as const }
-          : null
-      if (!next) {
-        setMenu(null)
-        return
-      }
-      const coords = instance.view.coordsAtPos(next.to)
-      const parent = instance.view.dom.getBoundingClientRect()
-      setMenu({
-        ...next,
-        index: 0,
-        top: coords.bottom - parent.top + 6,
-        left: coords.left - parent.left
-      })
+    onTransaction: ({ editor: instance }) => refreshMenu(instance),
+    onUpdate: ({ editor: instance, transaction, appendedTransactions }) => {
+      // setEditable reports an update without a change.
+      if (!transaction.docChanged && appendedTransactions.length === 0) return
+      if (!editable || !instance.isEditable) return
+      const json = JSON.stringify(instance.getJSON())
+      echo.sent(json)
+      onChange(json)
     }
   })
+
+  useEffect(() => {
+    activeRef.current = active
+    if (!active) setMenu(null)
+  }, [active])
 
   useEffect(() => {
     if (!editor) return
@@ -357,15 +341,20 @@ export function MarkdownEditor({
 
   useEffect(() => {
     if (!editor) return
-    editor.setEditable(!readOnly)
-    if (readOnly) setMenu(null)
-  }, [editor, readOnly])
+    if (editor.isEditable !== editable) editor.setEditable(editable)
+    if (!editable) setMenu(null)
+  }, [editor, editable])
 
+  // Outside changes only: this editor's own saves come back as `content` and are skipped, so the
+  // caret and anything typed since stay put. Outside changes are not undoable.
   useEffect(() => {
-    if (!editor) return
+    if (!editor || echo.isEcho(content)) return
     if (JSON.stringify(editor.getJSON()) === content) return
-    editor.commands.setContent(parseDoc(content), { emitUpdate: false })
-  }, [content, editor])
+    const next = loadDoc(content, schemaFor(compact))
+    echo.reset(content)
+    setProblem(next.problem)
+    editor.chain().setMeta('addToHistory', false).setContent(next.doc, { emitUpdate: false }).run()
+  }, [compact, content, echo, editor])
 
   const slashMatches = useMemo(() => {
     if (!menu || menu.kind !== 'slash') return []
@@ -462,54 +451,88 @@ export function MarkdownEditor({
     if (!active || compact) return
     const onKey = (event: KeyboardEvent): void => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return
-      if (event.key.toLowerCase() === 'f') {
+      const key = event.key.toLowerCase()
+      if (key === 'f') {
         event.preventDefault()
         event.stopPropagation()
         setFindOpen(true)
         return
       }
-      if (event.key.toLowerCase() === 'd' && editor && !readOnly) {
-        event.preventDefault()
-        event.stopPropagation()
-        const { $from } = editor.state.selection
-        const node = $from.node(1)
-        if (!node) return
-        const pos = $from.after(1)
-        editor.commands.insertContentAt(pos, node.toJSON())
-      }
+      // Only when the text itself has focus, not a run block, grid, title, or the find field.
+      if (key !== 'd' || !editor?.isEditable || !editor.view.hasFocus()) return
+      event.preventDefault()
+      event.stopPropagation()
+      const { selection } = editor.state
+      const { $from } = selection
+      const block =
+        $from.depth >= 1
+          ? { node: $from.node(1), pos: $from.after(1) }
+          : selection instanceof NodeSelection
+            ? { node: selection.node, pos: selection.to }
+            : null
+      if (!block) return
+      // The copy gets no blockId; it is given a fresh one when first opened or popped out.
+      editor.commands.insertContentAt(block.pos, withoutBlockIds(block.node.toJSON()))
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [active, compact, editor, readOnly])
+  }, [active, compact, editor])
 
   useEffect(() => {
-    if (!editor) return
-    const onKey = (event: KeyboardEvent): void => {
-      if (!menu) return
-      const count = menu.kind === 'slash' ? slashMatches.length : wikiMatches.length
-      if (count === 0) return
-      if (event.key === 'ArrowDown') {
-        event.preventDefault()
-        setMenu((current) =>
-          current ? { ...current, index: (current.index + 1) % count } : current
-        )
+    menuKeysRef.current = (event) => {
+      if (!menu) return false
+      if (event.key === 'Escape') {
+        setMenu(null)
+        return true
       }
-      if (event.key === 'ArrowUp') {
-        event.preventDefault()
+      const count = menu.kind === 'slash' ? slashMatches.length : wikiMatches.length
+      if (count === 0) return false
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const delta = event.key === 'ArrowDown' ? 1 : -1
         setMenu((current) =>
-          current ? { ...current, index: (current.index - 1 + count) % count } : current
+          current ? { ...current, index: (current.index + delta + count) % count } : current
         )
+        return true
       }
       if (event.key === 'Enter' || event.key === 'Tab') {
-        event.preventDefault()
         if (menu.kind === 'slash') applySlash(slashMatches[menu.index] ?? slashMatches[0])
         else applyWiki((wikiMatches[menu.index] ?? wikiMatches[0]).page.id)
+        return true
       }
-      if (event.key === 'Escape') setMenu(null)
+      return false
     }
-    document.addEventListener('keydown', onKey, true)
-    return () => document.removeEventListener('keydown', onKey, true)
-  }, [applySlash, applyWiki, editor, menu, slashMatches, wikiMatches])
+  })
+
+  const lookUpSpelling = (event: React.MouseEvent): void => {
+    setSpell(null)
+    if (!editor || !spellcheck || !editor.isEditable) return
+    const hit = editor.view.posAtCoords({ left: event.clientX, top: event.clientY })
+    if (!hit) return
+    const $pos = editor.state.doc.resolve(hit.pos)
+    const parent = $pos.parent
+    if (!parent.isTextblock || parent.type.spec.code) return
+    const found = wordAt(
+      parent.textBetween(0, parent.content.size, undefined, '\ufffc'),
+      $pos.parentOffset
+    )
+    if (!found || !window.api.spelling.isMisspelled(found.word)) return
+    setSpell({
+      word: found.word,
+      from: $pos.start() + found.from,
+      to: $pos.start() + found.to,
+      suggestions: window.api.spelling.suggestions(found.word).slice(0, 6)
+    })
+  }
+
+  const replaceWord = (hit: SpellHit, word: string): void => {
+    if (!editor) return
+    const { state } = editor
+    if (hit.to > state.doc.content.size || state.doc.textBetween(hit.from, hit.to) !== hit.word) {
+      return
+    }
+    editor.view.dispatch(state.tr.insertText(word, hit.from, hit.to))
+    editor.commands.focus()
+  }
 
   return (
     <div className="relative">
@@ -577,43 +600,53 @@ export function MarkdownEditor({
           </Button>
         </div>
       ) : null}
+      {problem ? (
+        <p
+          role="alert"
+          className="mb-3 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-[13px] text-destructive"
+        >
+          Paper can’t read all of this page ({problem}). It is open read-only so nothing gets
+          overwritten.
+        </p>
+      ) : null}
       {compact ? (
         <div spellCheck={spellcheck}>
           <EditorContent editor={editor} />
         </div>
       ) : (
-        <ContextMenu>
+        <ContextMenu
+          onOpenChange={(open) => {
+            if (!open) setSpell(null)
+          }}
+        >
           <ContextMenuTrigger asChild>
-            <div spellCheck={spellcheck}>
+            <div spellCheck={spellcheck} onContextMenu={lookUpSpelling}>
               <EditorContent editor={editor} />
             </div>
           </ContextMenuTrigger>
           <ContextMenuContent className="w-auto min-w-0 p-1.5">
-            {spell.suggestions.length > 0 || spell.misspelledWord ? (
+            {spell ? (
               <>
                 {spell.suggestions.map((word) => (
-                  <ContextMenuItem
-                    key={word}
-                    onSelect={() => {
-                      document.execCommand('insertText', false, word)
-                    }}
-                  >
+                  <ContextMenuItem key={word} onSelect={() => replaceWord(spell, word)}>
                     {word}
                   </ContextMenuItem>
                 ))}
-                {spell.misspelledWord ? (
-                  <ContextMenuItem
-                    onSelect={() => void api.app.addToDictionary({ word: spell.misspelledWord })}
-                  >
-                    Add to dictionary
-                  </ContextMenuItem>
-                ) : null}
+                <ContextMenuItem
+                  onSelect={() => {
+                    api.app
+                      .addToDictionary({ word: spell.word })
+                      .catch((cause) => showError(errorText(cause, 'Could not add the word')))
+                  }}
+                >
+                  Add to dictionary
+                </ContextMenuItem>
                 <ContextMenuSeparator />
               </>
             ) : null}
             <div className="flex items-center gap-0.5">
               <ContextMenuItem
-                disabled={readOnly}
+                disabled={!editable}
                 className={cn(
                   'size-8 justify-center p-0 font-serif text-[15px] font-bold',
                   editor?.isActive('bold') && 'bg-accent'
@@ -623,7 +656,7 @@ export function MarkdownEditor({
                 B
               </ContextMenuItem>
               <ContextMenuItem
-                disabled={readOnly}
+                disabled={!editable}
                 className={cn(
                   'size-8 justify-center p-0 font-serif text-[15px] italic',
                   editor?.isActive('italic') && 'bg-accent'
@@ -633,7 +666,7 @@ export function MarkdownEditor({
                 I
               </ContextMenuItem>
               <ContextMenuItem
-                disabled={readOnly}
+                disabled={!editable}
                 className={cn(
                   'size-8 justify-center p-0 font-serif text-[15px] underline decoration-[1.5px] underline-offset-2',
                   editor?.isActive('underline') && 'bg-accent'
@@ -643,7 +676,7 @@ export function MarkdownEditor({
                 U
               </ContextMenuItem>
               <ContextMenuItem
-                disabled={readOnly}
+                disabled={!editable}
                 className={cn(
                   'size-8 justify-center p-0 font-serif text-[15px] line-through',
                   editor?.isActive('strike') && 'bg-accent'
@@ -653,7 +686,7 @@ export function MarkdownEditor({
                 S
               </ContextMenuItem>
               <ContextMenuItem
-                disabled={readOnly}
+                disabled={!editable}
                 className={cn(
                   'size-8 justify-center p-0 font-mono text-[13px]',
                   editor?.isActive('code') && 'bg-accent'
@@ -667,7 +700,7 @@ export function MarkdownEditor({
               {TEXT_COLORS.map((item) => (
                 <ContextMenuItem
                   key={`fg-${item.label}`}
-                  disabled={readOnly}
+                  disabled={!editable}
                   title={item.label}
                   className="size-6 justify-center rounded-md p-0"
                   onSelect={() => {
@@ -693,7 +726,7 @@ export function MarkdownEditor({
               {HIGHLIGHT_COLORS.map((item) => (
                 <ContextMenuItem
                   key={`bg-${item.label}`}
-                  disabled={readOnly}
+                  disabled={!editable}
                   title={item.label}
                   className="size-6 justify-center rounded-md p-0"
                   onSelect={() => {
@@ -724,14 +757,14 @@ export function MarkdownEditor({
               </ContextMenuItem>
               <ContextMenuItem
                 className="h-7 flex-1 justify-center px-0"
-                disabled={readOnly}
+                disabled={!editable}
                 onSelect={() => document.execCommand('cut')}
               >
                 Cut
               </ContextMenuItem>
               <ContextMenuItem
                 className="h-7 flex-1 justify-center px-0"
-                disabled={readOnly}
+                disabled={!editable}
                 onSelect={() => document.execCommand('paste')}
               >
                 Paste
@@ -740,11 +773,12 @@ export function MarkdownEditor({
           </ContextMenuContent>
         </ContextMenu>
       )}
-      {!readOnly && menu && menu.kind === 'slash' && slashMatches.length > 0 ? (
+      {editable && menu && menu.kind === 'slash' && slashMatches.length > 0 ? (
         <div
           className="absolute z-20 max-h-64 w-56 overflow-y-auto rounded-lg border bg-popover py-1 shadow-md"
           style={{ top: menu.top, left: menu.left }}
           onWheel={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.preventDefault()}
         >
           {slashMatches.map((item, index) => {
             const prev = slashMatches[index - 1]
@@ -776,10 +810,11 @@ export function MarkdownEditor({
           })}
         </div>
       ) : null}
-      {!readOnly && menu && menu.kind === 'wiki' ? (
+      {editable && menu && menu.kind === 'wiki' ? (
         <div
           className="absolute z-20 w-80 overflow-hidden rounded-lg border bg-popover shadow-md"
           style={{ top: menu.top, left: menu.left }}
+          onMouseDown={(event) => event.preventDefault()}
         >
           <PagePickList
             items={wikiMatches}
