@@ -220,10 +220,14 @@ export const PaperTableHeader = TableHeader.extend({ content: 'paragraph+' })
 
 export const PaperTaskItem = TaskItem.configure({ nested: true })
 
-/** A toggle; `level` makes its summary a heading (a toggle heading). */
+/**
+ * A toggle; `level` makes its summary a heading (a toggle heading). `open` is kept in the doc
+ * while editing; a read-only editor opens and closes toggles without changing it.
+ */
 export const PaperDetails = Details.extend({
   addAttributes() {
     return {
+      ...this.parent?.(),
       level: {
         default: null,
         parseHTML: (element) => toggleLevel(element.getAttribute('data-level')),
@@ -234,7 +238,7 @@ export const PaperDetails = Details.extend({
       }
     }
   }
-}).configure({ persist: false })
+}).configure({ persist: true })
 
 export { DetailsContent, DetailsSummary, InlineMath, BlockMath, Table, TableRow, TaskList }
 

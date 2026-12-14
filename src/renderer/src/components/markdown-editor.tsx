@@ -133,7 +133,8 @@ function editorExtensions(
         defaultProtocol: 'https'
       }
     }),
-    Typography,
+    // `^2` stays as typed: superscript and equations have their own syntax here.
+    Typography.configure({ superscriptTwo: false, superscriptThree: false }),
     Placeholder.configure({ placeholder }),
     PaperCodeBlock,
     RunnableCode,

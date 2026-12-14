@@ -1,6 +1,7 @@
 import { getSchema, Mark, Node } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { describe, expect, it } from 'vitest'
+import { richSchemaExtensions } from '@/lib/md-schema'
 import { docToMarkdown, markdownToDoc } from './markdown-transfer'
 
 type Json = Record<string, unknown>
@@ -47,7 +48,8 @@ const schema = getSchema([
     addAttributes: () => ({ pageId: { default: '' } })
   }),
   Mark.create({ name: 'textColor', addAttributes: () => ({ color: { default: null } }) }),
-  Mark.create({ name: 'highlightColor', addAttributes: () => ({ color: { default: null } }) })
+  Mark.create({ name: 'highlightColor', addAttributes: () => ({ color: { default: null } }) }),
+  ...richSchemaExtensions()
 ])
 
 const doc = (...content: Json[]): string => JSON.stringify({ type: 'doc', content })
@@ -70,6 +72,52 @@ const numbers = (start: number, ...items: Json[]): Json => ({
   content: items
 })
 const quote = (...content: Json[]): Json => ({ type: 'blockquote', content })
+const tasks = (...items: Json[]): Json => ({ type: 'taskList', content: items })
+const task = (checked: boolean, ...content: Json[]): Json => ({
+  type: 'taskItem',
+  attrs: { checked },
+  content
+})
+const cell =
+  (type: string) =>
+  (text: string, attrs: Json = {}): Json => ({
+    type,
+    ...(Object.keys(attrs).length ? { attrs } : {}),
+    content: [text ? p(...markdownText(text)) : p()]
+  })
+// Cell text is written as Markdown and read back, so give it the nodes the reader makes.
+const markdownText = (text: string): Json[] => {
+  const parsed = JSON.parse(markdownToDoc(text)) as { content: Json[] }
+  return (parsed.content[0]?.content as Json[] | undefined) ?? []
+}
+const th = cell('tableHeader')
+const td = cell('tableCell')
+const row = (...cells: Json[]): Json => ({ type: 'tableRow', content: cells })
+const table = (...rows: Json[]): Json => ({ type: 'table', content: rows })
+const callout = (kind: string, ...content: Json[]): Json => ({
+  type: 'callout',
+  attrs: { kind },
+  content
+})
+const toggle = (
+  level: number | null,
+  open: boolean,
+  summary: Json[],
+  ...content: Json[]
+): Json => ({
+  type: 'details',
+  attrs: { level, open },
+  content: [
+    { type: 'detailsSummary', ...(summary.length ? { content: summary } : {}) },
+    { type: 'detailsContent', content }
+  ]
+})
+const PNG =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+const image = (attrs: Json): Json => ({ type: 'image', attrs })
+const math = (latex: string): Json => ({ type: 'inlineMath', attrs: { latex } })
+const columns = (...content: Json[]): Json => ({ type: 'columns', content })
+const column = (...content: Json[]): Json => ({ type: 'column', content })
 const link = (href: string, title: string | null = null): Json => ({
   type: 'link',
   attrs: { href, title }
@@ -221,6 +269,91 @@ const CASES: Record<string, string> = {
     { type: 'heading', attrs: { level: 1 } },
     { type: 'horizontalRule' }
   ),
+  'to-do lists': doc(
+    tasks(task(false, p(t('Write the spec'))), task(true, p(t('Ship'), br, t('it')))),
+    tasks(
+      task(false, p(t('Parent')), tasks(task(true, p(t('done child'))), task(false, p()))),
+      task(true, p(t('[x] looks like a box')))
+    ),
+    bullets(item(p(t('plain')))),
+    tasks(task(false, p(t('after a bullet list'))))
+  ),
+  tables: doc(
+    table(
+      row(th('Name'), th('Total', { align: 'right' }), th('Note', { align: 'center' })),
+      row(td('a | b'), td('1,200', { align: 'right' }), td('', { align: 'center' })),
+      row(td('`code` *em*'), td('$5', { align: 'right' }), td('x', { align: 'center' }))
+    ),
+    table(row(td('no'), td('header')), row(td('row'), td('two'))),
+    table(
+      row(th('', { colwidth: [140] }), th('Wide', { colwidth: [320] })),
+      row(th('Side', { colwidth: [140] }), td('cell', { colwidth: [320] }))
+    ),
+    p(t('after'))
+  ),
+  'table cell breaks': doc(
+    table(
+      row(th('h')),
+      row({
+        type: 'tableCell',
+        content: [p(t('line one'), br, t('line two'), br)]
+      })
+    )
+  ),
+  callouts: doc(
+    callout('note', p(t('Plain note'))),
+    callout('tip', p(t('Tip with '), t('bold', 'bold')), bullets(item(p(t('and a list'))))),
+    callout('warning', p()),
+    callout('danger', quote(p(t('nested quote'))), callout('note', p(t('nested callout')))),
+    quote(p(t('[!NOTE] stays a quote')))
+  ),
+  toggles: doc(
+    toggle(null, false, [t('Summary '), t('bold', 'bold')], p(t('Hidden'))),
+    toggle(2, true, [t('Toggle heading')], p(t('Open body')), toggle(null, false, [], p())),
+    toggle(1, false, [t('</details> in a summary')], {
+      type: 'codeBlock',
+      attrs: { language: 'html' },
+      content: [t('<details>\n</details>')]
+    }),
+    bullets(item(p(t('item')), toggle(3, false, [t('in a list')], p(t('deep')))))
+  ),
+  images: doc(
+    image({ src: PNG, alt: 'A dot', caption: 'Figure 1: "quoted"' }),
+    image({ src: PNG, alt: '', width: 320, align: 'left' }),
+    image({ src: PNG, alt: 'alt [with] brackets_and_more', width: 48, align: 'right' }),
+    bullets(item(p(t('pic below')), image({ src: PNG }))),
+    p(t('after'))
+  ),
+  math: doc(
+    p(t('Inline '), math('E = mc^2'), t(' and '), math('\\frac{a}{b}'), t(' costs $5 and $6.')),
+    { type: 'blockMath', attrs: { latex: '\\int_0^1 x^2 \\, dx\n= \\frac{1}{3}' } },
+    p(t('$not math$ and \\$ and $$'))
+  ),
+  columns: doc(
+    columns(
+      column(p(t('Left')), bullets(item(p(t('one'))))),
+      column({
+        type: 'runnableCode',
+        attrs: { language: 'javascript', blockId: 'b1' },
+        content: [t('console.log(1)\n:::')]
+      }),
+      column(p())
+    ),
+    columns(column(columns(column(p(t('a'))), column(p(t('b'))))), column(p(t('c')))),
+    p(t('after'))
+  ),
+  'contents, dates, scripts': doc(
+    { type: 'tableOfContents' },
+    p(
+      t('Due '),
+      { type: 'inlineDate', attrs: { date: '2026-12-14' } },
+      t(', H'),
+      t('2', 'subscript'),
+      t('O, x'),
+      t('2', 'superscript')
+    ),
+    { type: 'heading', attrs: { level: 2 }, content: [t('Then '), math('x')] }
+  ),
   'unicode and whitespace': doc(
     p(t('naïve café 😀  nbsp ')),
     p(t('\ttab first')),
@@ -278,6 +411,152 @@ describe('markdown transfer', () => {
         ''
       ].join('\n')
     )
+  })
+
+  it('keeps a `$$` line inside block math from closing it', () => {
+    const back = roundTrip(doc({ type: 'blockMath', attrs: { latex: 'a\n$$\nb' } }))
+    expect(back.content).toHaveLength(1)
+    expect((back.content as Json[])[0]).toMatchObject({ type: 'blockMath' })
+    expect(String(((back.content as Json[])[0].attrs as Json).latex)).toMatch(/^a\n\s*\$\$\nb$/)
+  })
+
+  it('writes GitHub-flavoured Markdown for rich blocks', () => {
+    const markdown = docToMarkdown(
+      doc(
+        tasks(task(true, p(t('done'))), task(false, p(t('todo')))),
+        table(row(th('A'), th('B', { align: 'right' })), row(td('1'), td('2', { align: 'right' }))),
+        callout('warning', p(t('Mind the gap'))),
+        toggle(null, false, [t('More')], p(t('Hidden'))),
+        { type: 'codeBlock', attrs: { language: 'python' }, content: [t('print(1)')] },
+        p(t('Area '), math('\\pi r^2'), t(' on '), {
+          type: 'inlineDate',
+          attrs: { date: '2026-01-31' }
+        }),
+        { type: 'blockMath', attrs: { latex: 'e^{i\\pi} + 1 = 0' } },
+        image({ src: PNG, alt: 'dot', caption: 'One pixel', width: 200, align: 'left' }),
+        columns(column(p(t('L'))), column(p(t('R')))),
+        { type: 'tableOfContents' }
+      )
+    )
+    expect(markdown).toBe(
+      [
+        '- [x] done',
+        '- [ ] todo',
+        '',
+        '| A | B |',
+        '| --- | ---: |',
+        '| 1 | 2 |',
+        '',
+        '> [!WARNING]',
+        '> Mind the gap',
+        '',
+        '<details>',
+        '<summary>More</summary>',
+        '',
+        'Hidden',
+        '',
+        '</details>',
+        '',
+        '```python',
+        'print(1)',
+        '```',
+        '',
+        'Area $\\pi r^2$ on <time datetime="2026-01-31">2026-01-31</time>',
+        '',
+        '$$',
+        'e^{i\\pi} + 1 = 0',
+        '$$',
+        '',
+        `![dot](${PNG} "One pixel"){width=200 align=left}`,
+        '',
+        '::::paper-columns{}',
+        ':::paper-column{}',
+        'L',
+        ':::',
+        ':::paper-column{}',
+        'R',
+        ':::',
+        '::::',
+        '',
+        ':::paper-toc{}',
+        ':::',
+        ''
+      ].join('\n')
+    )
+  })
+
+  it('reads GitHub-flavoured Markdown from elsewhere', () => {
+    const back = canonical(
+      markdownToDoc(
+        [
+          '* [ ] open',
+          '* [X] closed',
+          '',
+          'Name | Qty',
+          ':--|--:',
+          'Pens | 3',
+          'Ink \\| wells | 1',
+          '',
+          '> [!IMPORTANT]',
+          '> Read this.',
+          '',
+          '> [!CAUTION]',
+          '> Hot.',
+          '',
+          '<details open><summary>Click</summary>',
+          '',
+          '```js',
+          'x()',
+          '```',
+          '</details>',
+          '',
+          '![remote](https://example.com/a.png "Remote") and $$x$$ inline',
+          '',
+          '- [ ] mixed',
+          '- plain'
+        ].join('\n')
+      )
+    )
+    const content = back.content as Json[]
+    expect(content.map((node) => node.type)).toEqual([
+      'taskList',
+      'table',
+      'callout',
+      'callout',
+      'details',
+      'paragraph',
+      'bulletList'
+    ])
+    expect((content[0].content as Json[]).map((item) => (item.attrs as Json).checked)).toEqual([
+      false,
+      true
+    ])
+    const rows = content[1].content as Json[]
+    expect(rows).toHaveLength(3)
+    expect(JSON.stringify(rows[2])).toContain('Ink | wells')
+    expect(((rows[0].content as Json[])[1].attrs as Json).align).toBe('right')
+    expect(content[2].attrs).toEqual({ kind: 'note' })
+    expect(content[3].attrs).toEqual({ kind: 'danger' })
+    expect(content[4].attrs).toMatchObject({ open: true })
+    // Remote images are never loaded: they become a link to where they live.
+    expect(JSON.stringify(content[5])).not.toContain('"image"')
+    expect(JSON.stringify(content[5])).toContain('https://example.com/a.png')
+    expect(JSON.stringify(content[5])).toContain('inlineMath')
+    expect(JSON.stringify(content[6])).toContain('[ ] mixed')
+  })
+
+  it('makes a real table from the CSV conversion', () => {
+    const back = canonical(markdownToDoc('| a | b |\n| --- | --- |\n| 1 | 2 |\n'))
+    expect((back.content as Json[])[0].type).toBe('table')
+  })
+
+  it('keeps prices and Paper helpers out of math', () => {
+    for (const text of ['costs $5 and $10', 'use $csv("a") then $json("b")', '$ 1 $', 'a$b$']) {
+      const back = canonical(markdownToDoc(text))
+      const json = JSON.stringify(back)
+      if (text === 'a$b$') expect(json).toContain('inlineMath')
+      else expect(json, text).not.toContain('inlineMath')
+    }
   })
 
   it('keeps a newline inside inline code as plain text', () => {

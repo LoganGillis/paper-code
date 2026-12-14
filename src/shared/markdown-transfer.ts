@@ -302,9 +302,17 @@ function inlineMarkdown(nodes: DocNode[], options: MarkdownOptions, breakText: s
   const events = inlineEvents(inlineItems(nodes))
   chooseDelimiters(events)
   let out = ''
+  // A `!` just before a link's `[` would turn it into an image.
+  const bracket = (): void => {
+    if (out.endsWith('!') && trailing(out, '\\', out.length - 1) % 2 === 0) {
+      out = `${out.slice(0, -1)}\\!`
+    }
+  }
   for (const event of events) {
-    if (event.kind === 'open') out += openMark(event)
-    else if (event.kind === 'close') {
+    if (event.kind === 'open') {
+      if (!event.delim && event.mark.type === 'link') bracket()
+      out += openMark(event)
+    } else if (event.kind === 'close') {
       out += closeMark(events[event.open] as Extract<Event, { kind: 'open' }>)
     } else if (event.item.kind === 'text') {
       out += event.item.code ? codeSpan(event.item.text) : escapeText(event.item.text)
@@ -313,6 +321,7 @@ function inlineMarkdown(nodes: DocNode[], options: MarkdownOptions, breakText: s
     } else if (event.item.kind === 'raw') {
       out += event.item.text
     } else {
+      bracket()
       const label = escapeText(options.pageTitle?.(event.item.pageId) || 'page')
       out += `[${label}](${linkDestination(PAGE_HREF + encodeURIComponent(event.item.pageId))})`
     }
@@ -479,7 +488,8 @@ function calloutLines(node: DocNode, options: MarkdownOptions): string[] {
 function detailsLines(node: DocNode, options: MarkdownOptions): string[] {
   const [summary, content] = children(node)
   const level = toggleLevel(node.attrs?.level)
-  const open = level ? `<details data-level="${level}">` : '<details>'
+  const flags = `${level ? ` data-level="${level}"` : ''}${node.attrs?.open === true ? ' open' : ''}`
+  const open = `<details${flags}>`
   const title = summary ? inlineMarkdown(children(summary), options, '<br>') : ''
   const body = content ? blocksLines(children(content), options) : []
   return [
@@ -1231,7 +1241,7 @@ const fenceAt = (line: string): RegExpExecArray | null => {
 const DIRECTIVE = /^ {0,3}(:{3,})paper-(run|csv|chart|script|toc|columns|column)\{(.*)\}\s*$/
 const MATH_FENCE = /^ {0,3}\$\$[ \t]*$/
 const DETAILS_OPEN =
-  /^ {0,3}<details(?:\s+data-level\s*=\s*"(\d)")?(?:\s+open(?:="[^"]*")?)?\s*>\s*(.*)$/i
+  /^ {0,3}<details(?:\s+data-level\s*=\s*"(\d)")?(\s+open(?:="[^"]*")?)?\s*>\s*(.*)$/i
 const DETAILS_CLOSE = /^ {0,3}<\/details>\s*$/i
 const TABLE_META = /^ {0,3}<!--\s*paper-table\s+(.*?)\s*-->\s*$/
 const TABLE_RULE = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/
@@ -1536,15 +1546,16 @@ function parseBlocks(lines: string[], depth = 0): DocNode[] {
         (next) => DETAILS_CLOSE.test(next)
       )
       const body = lines.slice(i + 1, end)
-      let rest = details[2] ?? ''
+      let rest = details[3] ?? ''
       if (!rest.trim() && body.length && /^\s*<summary>/i.test(body[0])) rest = body.shift()!
       const summary = /^\s*<summary>(.*?)<\/summary>\s*$/i.exec(rest)
       if (!summary && rest.trim()) body.unshift(rest)
       const level = toggleLevel(details[1])
       const inner = parseBlocks(body, depth + 1)
+      const attrs = { ...(details[2] ? { open: true } : {}), ...(level ? { level } : {}) }
       out.push({
         type: 'details',
-        ...(level ? { attrs: { level } } : {}),
+        ...(Object.keys(attrs).length ? { attrs } : {}),
         content: [
           {
             type: 'detailsSummary',

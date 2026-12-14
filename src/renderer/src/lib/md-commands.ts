@@ -36,7 +36,7 @@ export function insertToggle(editor: Editor, level: 1 | 2 | 3 | null = null): bo
     editor,
     {
       type: 'details',
-      ...(level ? { attrs: { level } } : {}),
+      attrs: { open: true, level },
       content: [
         { type: 'detailsSummary', content: text },
         { type: 'detailsContent', content: [{ type: 'paragraph' }] }

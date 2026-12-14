@@ -1,4 +1,4 @@
-const SCHEME = /^[a-z][a-z0-9+.-]*:/i
+const SCHEME = /^[a-z][a-z0-9+.-]*:(?!\d)/i
 
 /**
  * What a typed link should point at: `example.com` gets `https://`, an address gets `mailto:`,

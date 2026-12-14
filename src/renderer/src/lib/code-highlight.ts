@@ -97,12 +97,14 @@ export function codeHighlightPlugin(name = 'codeBlock'): Plugin<DecorationSet> {
           const start = Math.max(0, Math.min(from, tr.doc.content.size))
           const end = Math.max(start, Math.min(to, tr.doc.content.size))
           tr.doc.nodesBetween(start, end, (node, pos) => {
-            if (node.type.name !== name) return !node.isTextblock
+            if (!node.isTextblock) return true
             if (seen.has(pos)) return false
             seen.add(pos)
+            // Blocks merged or turned into other blocks keep no stale colours.
             const inside = pos + 1
             const stale = next.find(inside, inside + node.content.size)
-            next = next.remove(stale).add(tr.doc, blockDecorations(node, pos))
+            if (stale.length) next = next.remove(stale)
+            if (node.type.name === name) next = next.add(tr.doc, blockDecorations(node, pos))
             return false
           })
         }
