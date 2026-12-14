@@ -194,3 +194,129 @@
 }
 
 /* Data pages: the JSON tree and its tools. */
+.json-tree {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  outline: none;
+  overscroll-behavior: contain;
+}
+
+.json-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding-right: 12px;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+
+.json-row:hover {
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 7%, transparent);
+}
+
+.json-row-active,
+.json-row-active:hover {
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 12%, transparent);
+}
+
+.json-tree:focus .json-row-active {
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 22%, transparent);
+}
+
+.json-twist {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: 14px;
+  color: var(--muted-foreground);
+}
+
+.json-twist svg {
+  transition: transform 80ms ease-out;
+}
+
+.json-label {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.json-key {
+  color: var(--foreground);
+}
+
+.json-index,
+.json-root,
+.json-colon,
+.json-count {
+  color: var(--muted-foreground);
+}
+
+.json-count {
+  flex: none;
+}
+
+.json-value,
+.json-preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.json-preview {
+  color: color-mix(in oklab, var(--muted-foreground) 80%, transparent);
+}
+
+.json-string {
+  color: #4d6b3c;
+}
+
+.json-number {
+  color: #8a5a18;
+}
+
+.json-boolean {
+  color: var(--page-accent, var(--foreground));
+}
+
+.json-null {
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+
+.dark .json-string {
+  color: #b7c99a;
+}
+
+.dark .json-number {
+  color: #d7b46a;
+}
+
+.dark .json-boolean {
+  color: color-mix(in oklab, var(--page-accent, var(--foreground)) 42%, #ece4d6);
+}
+
+.json-copy {
+  border-radius: 3px;
+  cursor: copy;
+}
+
+.json-copy:hover {
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 16%, transparent);
+}
+
+.json-hit {
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 32%, transparent);
+  color: inherit;
+}
+
+.json-status-path {
+  direction: ltr;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -715,21 +715,18 @@ function splice(text: string, from: number, to: number, insert: string): TextEdi
   return { text: text.slice(0, from) + insert + text.slice(to), from, to: from + insert.length }
 }
 
-/** True when `from`..`to` is (part of) the body of one string literal. */
-function insideString(text: string, from: number, to: number): boolean {
-  // Exactly what sits between two quotes counts even when quotes inside it broke the string.
-  if (from > 0 && text[from - 1] === '"' && text[to] === '"') return true
-  const at = jsonCursorAt(text, from).string
-  return at !== null && to <= at.to
+/** True when `offset` is in the body of a string literal. */
+function inString(text: string, offset: number): boolean {
+  return jsonCursorAt(text, offset).string !== null
 }
 
 /**
- * Escapes the selected text for JSON. Inside a string literal it becomes that string's escaped
- * content; anywhere else it becomes a whole quoted string literal.
+ * Escapes the selected text for JSON. A selection that starts inside a string literal becomes
+ * escaped content for that string; anywhere else it becomes a whole quoted string literal.
  */
 export function escapeJsonSelection(text: string, from: number, to: number): TextEdit {
   const selected = text.slice(from, to)
-  const insert = insideString(text, from, to) ? escapeJsonText(selected) : JSON.stringify(selected)
+  const insert = inString(text, from) ? escapeJsonText(selected) : JSON.stringify(selected)
   return splice(text, from, to, insert)
 }
 
@@ -739,12 +736,16 @@ export function escapeJsonSelection(text: string, from: number, to: number): Tex
  */
 export function unescapeJsonSelection(text: string, from: number, to: number): TextEdit {
   const selected = text.slice(from, to)
-  if (!insideString(text, from, to) && selected.length >= 2 && selected.startsWith('"')) {
-    try {
-      const value: unknown = JSON.parse(selected)
-      if (typeof value === 'string') return splice(text, from, to, value)
-    } catch {
-      // Not one literal: read it as content below.
+  if (!inString(text, from)) {
+    const literal = selected.trim()
+    if (literal.length >= 2 && literal.startsWith('"')) {
+      try {
+        const value: unknown = JSON.parse(literal)
+        const start = from + selected.indexOf(literal)
+        if (typeof value === 'string') return splice(text, start, start + literal.length, value)
+      } catch {
+        // Not one literal: read it as content below.
+      }
     }
   }
   return splice(text, from, to, unescapeJsonText(selected))
