@@ -21,7 +21,6 @@ export type RunRequest = {
 export type BridgeCall =
   | { op: 'main' }
   | { op: 'page'; kind: 'csv' | 'json' | 'module'; spec: string; from: string }
-  | { op: 'secret'; name: string }
   | { op: 'log'; log: RunLog }
   | { op: 'timer'; id: number; ms: number }
   | { op: 'clearTimer'; id: number }
@@ -41,3 +40,19 @@ export type BridgeReply = { value?: unknown; error?: string }
 
 /** The function the host hands to the prelude. It never throws. */
 export type Bridge = (call: string) => string
+
+/** Global the prelude leaves for the host, which takes its functions and deletes it. */
+export const HOOKS_GLOBAL = '__paperHost'
+export const BRIDGE_GLOBAL = '__paperBridge'
+/** File name the prelude runs under; its frames are left out of printed stacks. */
+export const PRELUDE_FILE = 'paper-helpers.js'
+
+/** Functions the host calls in the sandbox. */
+export type Hooks = {
+  /** Runs the script. */
+  main: () => void
+  /** Settles a synchronous result once pending jobs have run. */
+  flush: () => void
+  /** Runs the timer with this id. */
+  fire: (id: number) => void
+}

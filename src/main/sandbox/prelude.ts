@@ -1,24 +1,47 @@
-// Runs inside the script's vm context. Everything a script can touch is created here, from the
-// context's own built-ins, so no host function or constructor is reachable. The host is reached
-// only through one bridge function kept in this closure, and only strings cross it.
+// Runs inside the script's QuickJS context, before the script. Everything a script can touch is
+// created here or is a QuickJS built-in. The host is reached only through one bridge function kept
+// in this closure, and only strings cross it. The host checks everything that comes back.
 import { installDateHelpers } from '../../shared/helpers/dates'
 import { installSecretHelpers, isSecretBag } from '../../shared/helpers/secret-bag'
 import { $Table } from '../../shared/helpers/table'
 import { jsonErrorAt } from '../../shared/json-text'
+import {
+  MAX_CELL,
+  MAX_OBJECT_BREADTH,
+  MAX_OBJECT_DEPTH,
+  MAX_OBJECT_ITEMS,
+  MAX_RESULT_TEXT,
+  MAX_TABLE_COLUMNS,
+  MAX_TABLE_ROWS,
+  MAX_TEXT,
+  MAX_TREE_CHARS,
+  clip
+} from '../../shared/run-limits'
 import type { RunLog, RunResult } from '../../shared/api'
 import { inspect } from './inspect'
-import type { Bridge, BridgeCall, BridgeReply, LoadedPage, MainInfo } from './protocol'
+import {
+  BRIDGE_GLOBAL,
+  HOOKS_GLOBAL,
+  type Bridge,
+  type BridgeCall,
+  type BridgeReply,
+  type Hooks,
+  type LoadedPage,
+  type MainInfo
+} from './protocol'
 
 type Global = Record<string, unknown>
+type Outcome = Omit<RunResult, 'logs'>
 
 const global = globalThis as unknown as Global
-const bridge = global.__paperBridge as Bridge
-delete global.__paperBridge
+const bridge = global[BRIDGE_GLOBAL] as Bridge
+delete global[BRIDGE_GLOBAL]
 
 const { parse, stringify } = JSON
 const indirectEval = global.eval as (code: string) => unknown
 const defineProperty = Object.defineProperty
-const MAX_DEPTH = 24
+const ready = Promise.resolve()
+const then = Promise.prototype.then
 
 Object.defineProperty(Error, 'prepareStackTrace', {
   value: undefined,
@@ -38,10 +61,19 @@ function call(message: BridgeCall): unknown {
   return reply.value
 }
 
+/**
+ * Extra characters kept when text is cut here, so a secret that straddles the cut stays whole and
+ * the host can mask it before it cuts the text to its final length.
+ */
+let slack = 64
+
+function cut(text: string, max: number): string {
+  return clip(text, max + slack)
+}
+
 function errorText(error: unknown): string {
-  if (error instanceof Error) return error.message
   try {
-    return String(error)
+    return cut(error instanceof Error ? String(error.message) : String(error), MAX_TEXT)
   } catch {
     return 'Script failed'
   }
@@ -51,10 +83,17 @@ function tag(value: object): string {
   return Object.prototype.toString.call(value).slice(8, -1)
 }
 
-function plain(value: unknown, depth: number, seen: Map<object, unknown>): unknown {
+type Budget = { items: number; chars: number }
+
+function plain(value: unknown, depth: number, seen: Map<object, unknown>, budget: Budget): unknown {
+  budget.items -= 1
   if (value === null || value === undefined) return value ?? null
   switch (typeof value) {
-    case 'string':
+    case 'string': {
+      const text = cut(value, Math.max(1, Math.min(MAX_TEXT, budget.chars)))
+      budget.chars -= text.length
+      return text
+    }
     case 'boolean':
       return value
     case 'number':
@@ -70,8 +109,8 @@ function plain(value: unknown, depth: number, seen: Map<object, unknown>): unkno
   // Only the names, never the values.
   if (isSecretBag(object)) return Object.keys(object).sort()
   if (seen.has(object)) return seen.get(object)
-  if (depth >= MAX_DEPTH) return '[Object]'
-  if (object instanceof $Table) return plain(object.rows, depth, seen)
+  if (depth >= MAX_OBJECT_DEPTH) return '[Object]'
+  if (object instanceof $Table) return plain(object.rows, depth, seen, budget)
   const kind = tag(object)
   if (kind === 'Date') {
     const time = (object as Date).getTime()
@@ -81,48 +120,93 @@ function plain(value: unknown, depth: number, seen: Map<object, unknown>): unkno
   if (kind === 'Error') return `${(object as Error).name}: ${(object as Error).message}`
   if (kind === 'Promise' || kind === 'WeakMap' || kind === 'WeakSet') return `[${kind}]`
   if (typeof (object as { toJSON?: unknown }).toJSON === 'function' && kind !== 'Object') {
-    return read(() => (object as { toJSON: () => unknown }).toJSON(), depth, seen)
+    return read(() => (object as { toJSON: () => unknown }).toJSON(), depth, seen, budget)
   }
 
   seen.set(object, '[Circular]')
+  // One slot short of the host's limit, for the "more" marker.
+  const room = (index: number): boolean =>
+    index < MAX_OBJECT_BREADTH - 1 && budget.items > 0 && budget.chars > 0
   let out: unknown
   if (Array.isArray(object)) {
-    out = object.map((_item, index) => read(() => object[index], depth, seen))
-  } else if (kind === 'Map') {
-    const entries: Record<string, unknown> = {}
-    for (const [key, item] of object as Map<unknown, unknown>) {
-      entries[typeof key === 'string' ? key : inspect(key)] = plain(item, depth + 1, seen)
+    const list: unknown[] = []
+    let index = 0
+    for (; index < object.length && room(index); index++) {
+      const at = index
+      list.push(read(() => object[at], depth, seen, budget))
     }
-    out = entries
-  } else if (kind === 'Set') {
-    out = [...(object as Set<unknown>)].map((item) => plain(item, depth + 1, seen))
+    if (index < object.length) list.push(`… ${object.length - index} more items`)
+    out = list
+  } else if (kind === 'Map' || kind === 'Set') {
+    const isMap = kind === 'Map'
+    const collection = object as Map<unknown, unknown> | Set<unknown>
+    const entries: Record<string, unknown> = {}
+    const list: unknown[] = []
+    let index = 0
+    for (const entry of collection) {
+      if (!room(index)) break
+      index++
+      if (isMap) {
+        const [key, item] = entry as [unknown, unknown]
+        const name = typeof key === 'string' ? key : inspect(key)
+        entries[cut(name, MAX_CELL)] = plain(item, depth + 1, seen, budget)
+      } else {
+        list.push(plain(entry, depth + 1, seen, budget))
+      }
+    }
+    const more = collection.size - index
+    if (isMap && more > 0) entries['…'] = `${more} more keys`
+    if (!isMap && more > 0) list.push(`… ${more} more items`)
+    out = isMap ? entries : list
   } else {
     const entries: Record<string, unknown> = {}
-    for (const key of Object.keys(object)) {
-      entries[key] = read(() => (object as Record<string, unknown>)[key], depth, seen)
+    const keys = Object.keys(object)
+    let index = 0
+    for (; index < keys.length && room(index); index++) {
+      const key = keys[index]
+      entries[cut(key, MAX_CELL)] = read(
+        () => (object as Record<string, unknown>)[key],
+        depth,
+        seen,
+        budget
+      )
     }
+    if (index < keys.length) entries['…'] = `${keys.length - index} more keys`
     out = entries
   }
   seen.set(object, out)
   return out
 }
 
-function read(get: () => unknown, depth: number, seen: Map<object, unknown>): unknown {
+function read(
+  get: () => unknown,
+  depth: number,
+  seen: Map<object, unknown>,
+  budget: Budget
+): unknown {
   try {
-    return plain(get(), depth + 1, seen)
+    return plain(get(), depth + 1, seen, budget)
   } catch {
     return '[Unreadable]'
   }
 }
 
-/** A JSON-safe copy of a script value for the output tree. */
+/** A JSON-safe copy of a script value for the output tree, well inside the host's limits. */
 function toPlain(value: unknown): unknown {
-  return plain(value, 0, new Map())
+  const budget = { items: MAX_OBJECT_ITEMS / 2, chars: MAX_TREE_CHARS / 2 }
+  return plain(value, 0, new Map(), budget)
 }
 
 function tableGrid(table: $Table): string[][] {
-  const columns = table.columns
-  return [columns, ...table.rows.map((row) => columns.map((column) => String(row[column] ?? '')))]
+  const columns = table.columns.slice(0, MAX_TABLE_COLUMNS)
+  const rows = table.rows
+  const shown = rows.slice(0, MAX_TABLE_ROWS)
+  const grid = [
+    columns.map((column) => cut(column, MAX_CELL)),
+    ...shown.map((row) => columns.map((column) => cut(String(row[column] ?? ''), MAX_CELL)))
+  ]
+  if (rows.length > shown.length) grid.push([`… ${rows.length - shown.length} more rows`])
+  return grid
 }
 
 function formatArg(value: unknown): string {
@@ -137,10 +221,14 @@ function logPayload(value: unknown): Pick<RunLog, 'kind' | 'table' | 'object'> {
   return { kind: 'text' }
 }
 
+/** Set once the host has all the output it will keep, so logging becomes free. */
+let logsFull = false
+
 function emit(level: RunLog['level'], args: unknown[]): void {
-  const message = args.map(formatArg).join(' ')
+  if (logsFull) return
+  const message = cut(args.map((arg) => cut(formatArg(arg), MAX_TEXT)).join(' '), MAX_TEXT)
   const extra = level === 'log' ? logPayload(args.length === 1 ? args[0] : undefined) : {}
-  call({ op: 'log', log: { level, message, ...extra } })
+  if (call({ op: 'log', log: { level, message, ...extra } }) === false) logsFull = true
 }
 
 const consoleObject = {
@@ -152,22 +240,50 @@ const consoleObject = {
 }
 
 let finished = false
+/** A synchronous result, held until pending jobs have run so their errors can fail the run. */
+let pending: Outcome | undefined
 
-function finish(result: Omit<RunResult, 'logs'>): void {
+function finish(result: Outcome): void {
   if (finished) return
   finished = true
+  pending = undefined
   call({ op: 'done', result })
 }
 
-function describeValue(value: unknown): Omit<RunResult, 'logs'> {
+/** An error nothing caught (a timer, a microtask): it fails the run, as it would end a Node process. */
+function uncaught(error: unknown): void {
+  if (!finished) finish({ error: errorText(error) })
+}
+
+function describeValue(value: unknown): Outcome {
   if (value === undefined) return {}
   if (value instanceof $Table) {
-    return { result: formatArg(value), resultKind: 'table', resultTable: tableGrid(value) }
+    return {
+      result: cut(formatArg(value), MAX_RESULT_TEXT),
+      resultKind: 'table',
+      resultTable: tableGrid(value)
+    }
   }
   if (value && typeof value === 'object') {
-    return { result: formatArg(value), resultKind: 'object', resultObject: toPlain(value) }
+    return {
+      result: cut(formatArg(value), MAX_RESULT_TEXT),
+      resultKind: 'object',
+      resultObject: toPlain(value)
+    }
   }
-  return { result: formatArg(value), resultKind: 'text' }
+  return { result: cut(formatArg(value), MAX_RESULT_TEXT), resultKind: 'text' }
+}
+
+function settleWith(value: unknown, later: boolean): void {
+  let outcome: Outcome
+  try {
+    outcome = describeValue(value)
+  } catch (error) {
+    finish({ error: errorText(error) })
+    return
+  }
+  if (later) pending = outcome
+  else finish(outcome)
 }
 
 type Timer = { fn: (...args: unknown[]) => unknown; args: unknown[]; ms: number; repeat: boolean }
@@ -178,8 +294,8 @@ function schedule(repeat: boolean, fn: unknown, ms: unknown, args: unknown[]): n
   if (typeof fn !== 'function') throw new TypeError('The callback must be a function')
   const id = nextTimer++
   const delay = Math.max(0, Number(ms) || 0)
-  timers.set(id, { fn: fn as Timer['fn'], args, ms: delay, repeat })
   call({ op: 'timer', id, ms: delay })
+  timers.set(id, { fn: fn as Timer['fn'], args, ms: delay, repeat })
   return id
 }
 
@@ -196,14 +312,14 @@ function fire(id: number): void {
   try {
     timer.fn(...timer.args)
   } catch (error) {
-    if (finished) emit('error', [`Uncaught ${errorText(error)}`])
-    else finish({ error: errorText(error) })
+    uncaught(error)
     return
   }
   if (timer.repeat && timers.has(id)) call({ op: 'timer', id, ms: timer.ms })
 }
 
-const visiting = new Set<string>()
+/** Modules by page id, added before their code runs so a cycle sees the partial exports. */
+const modules = new Map<string, { exports: unknown }>()
 /** The page whose code is running now; `$csv` and `$json` resolve from it. */
 let currentPage = ''
 
@@ -236,28 +352,31 @@ function jsonFrom(page: LoadedPage): unknown {
 function requireFrom(from: string): (spec: unknown) => unknown {
   return (spec) => {
     const page = loadPage('module', spec, from)
-    if (page.type === 'csv') return tableFrom(page)
-    if (page.type === 'json') return jsonFrom(page)
-    if (visiting.has(page.id)) throw new Error(`Circular import around "${page.title}"`)
-    visiting.add(page.id)
+    const cached = modules.get(page.id)
+    if (cached) return cached.exports
+    if (page.type === 'csv' || page.type === 'json') {
+      const exports = page.type === 'csv' ? tableFrom(page) : jsonFrom(page)
+      modules.set(page.id, { exports })
+      return exports
+    }
+    const module = { exports: {} as unknown }
+    modules.set(page.id, module)
+    const outer = currentPage
+    currentPage = page.id
     try {
-      const module = { exports: {} as Record<string, unknown> }
       const body = new Function('module', 'exports', 'require', page.content) as (
         module: unknown,
         exports: unknown,
         require: unknown
       ) => void
-      const outer = currentPage
-      currentPage = page.id
-      try {
-        body(module, module.exports, requireFrom(page.id))
-      } finally {
-        currentPage = outer
-      }
-      return module.exports
+      body(module, module.exports, requireFrom(page.id))
+    } catch (error) {
+      modules.delete(page.id)
+      throw error
     } finally {
-      visiting.delete(page.id)
+      currentPage = outer
     }
+    return module.exports
   }
 }
 
@@ -270,11 +389,13 @@ function expose(name: string, value: unknown): void {
 }
 
 function main(): void {
-  delete global.__paperMain
   const info = call({ op: 'main' }) as MainInfo
-  visiting.add(info.pageId)
+  const longest = Object.values(info.secrets).reduce((max, value) => Math.max(max, value.length), 0)
+  // Escaping can make a secret up to six times longer, and twice-escaped a little more.
+  slack = 64 + longest * 8
   currentPage = info.pageId
   const module = { exports: {} as Record<string, unknown> }
+  modules.set(info.pageId, module)
   expose('module', module)
   expose('exports', module.exports)
   expose('require', requireFrom(info.pageId))
@@ -308,13 +429,17 @@ function main(): void {
     return
   }
   if (!thenable) {
-    finish(describeValue(value))
+    settleWith(value, true)
     return
   }
   Promise.resolve(value).then(
-    (settled) => finish(describeValue(settled)),
+    (settled) => settleWith(settled, false),
     (error: unknown) => finish({ error: errorText(error) })
   )
+}
+
+function flush(): void {
+  if (pending && !finished) finish(pending)
 }
 
 expose('console', consoleObject)
@@ -328,16 +453,16 @@ expose('clearTimeout', cancel)
 expose('clearInterval', cancel)
 expose('queueMicrotask', (fn: unknown) => {
   if (typeof fn !== 'function') throw new TypeError('The callback must be a function')
-  void Promise.resolve().then(fn as () => void)
+  void then.call(ready, () => {
+    try {
+      ;(fn as () => void)()
+    } catch (error) {
+      uncaught(error)
+    }
+  })
 })
 expose('$csv', (spec: unknown) => tableFrom(loadPage('csv', spec, currentPage)))
 expose('$json', (spec: unknown) => jsonFrom(loadPage('json', spec, currentPage)))
 installDateHelpers(global)
 defineProperty(global, '$Table', { configurable: true, enumerable: true, value: $Table })
-hide('__paperMain', main)
-defineProperty(global, '__paperFire', {
-  configurable: false,
-  enumerable: false,
-  writable: false,
-  value: fire
-})
+hide(HOOKS_GLOBAL, { main, flush, fire } satisfies Hooks)
