@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { transform } from 'sucrase'
 import CodeMirror from '@uiw/react-codemirror'
 import { javascript } from '@codemirror/lang-javascript'
@@ -10,8 +10,9 @@ import { resolvePage } from '@shared/helpers/csv'
 import { jsonErrorAt } from '@shared/json-text'
 import { linter, lintGutter, type Diagnostic } from '@codemirror/lint'
 import { errorText, showError } from '@/lib/notify'
-import { pagePool, pageSpecs, sourcePage, specTypes, type PageSpecs } from '@/lib/page-specs'
-import { createPaperAutocomplete } from '@/lib/paper-completions'
+import { useIntellisense } from '@/lib/intellisense/use-intellisense'
+import { intellisenseTheme } from '@/lib/intellisense/theme'
+import { specTypes } from '@/lib/page-specs'
 import { useWorkspace } from '@/lib/workspace'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { search } from '@codemirror/search'
@@ -140,9 +141,6 @@ function paperTheme(dark: boolean, accent: string): ReturnType<typeof EditorView
       },
       '.cm-searchMatch-selected': {
         backgroundColor: mix(accent, 'transparent', dark ? 44 : 34)
-      },
-      '.cm-tooltip-autocomplete': {
-        borderRadius: '4px'
       }
     },
     { dark }
@@ -169,6 +167,15 @@ const jsonLint = [
   ),
   lintGutter()
 ]
+
+// Completion is configured by `useIntellisense`; two configurations cannot both set sources.
+const BASIC_SETUP = {
+  autocompletion: false,
+  foldGutter: true,
+  highlightActiveLineGutter: false,
+  lineNumbers: true,
+  searchKeymap: false
+}
 
 export function CodeEditor({
   value,
@@ -203,19 +210,23 @@ export function CodeEditor({
 }): React.JSX.Element {
   const { theme } = useTheme()
   const dark = theme === 'dark'
-  const { trees, selectPage, page: openPage, pagesById, spaceId: openSpaceId } = useWorkspace()
+  const { selectPage, page: openPage, pagesById, spaceId: openSpaceId } = useWorkspace()
   const pageId = pageIdProp ?? openPage?.id ?? ''
   const ownPage = pageId ? pagesById[pageId] : undefined
   const spaceId = spaceIdProp ?? ownPage?.spaceId ?? openPage?.spaceId ?? openSpaceId ?? ''
-  const pool = useMemo(() => pagePool(trees), [trees])
-  const from = useMemo(
-    () => sourcePage(pool, pageId, spaceId, ownPage?.folderId ?? null),
-    [ownPage?.folderId, pageId, pool, spaceId]
-  )
-  // Keyed by value so a tree refresh that changes no name does not rebuild the editor's extensions.
-  const specsKey = useMemo(() => JSON.stringify(pageSpecs(pool, from)), [from, pool])
-  const specs = useMemo(() => JSON.parse(specsKey) as PageSpecs, [specsKey])
   const [view, setView] = useState<EditorView | null>(null)
+  const {
+    extensions: intellisense,
+    pool,
+    from
+  } = useIntellisense({
+    pageId,
+    spaceId,
+    folderId: ownPage?.folderId ?? null,
+    typescript: language === 'typescript',
+    enabled: language !== 'json',
+    view
+  })
   const syntaxError = useMemo(() => {
     if (language === 'json') {
       const at = jsonErrorAt(value)
@@ -292,12 +303,20 @@ export function CodeEditor({
     }
   }, [navigate, view])
 
+  // The wrapper reconfigures the editor when a prop changes identity, which drops an active
+  // snippet's tab stops. Keep `onChange` and `basicSetup` stable.
+  const changeRef = useRef(onChange)
+  useEffect(() => {
+    changeRef.current = onChange
+  }, [onChange])
+  const handleChange = useCallback((next: string) => changeRef.current(next), [])
+
   const extensions = useMemo(
     () => [
       ...(language === 'json'
         ? [json(), ...jsonLint]
         : [javascript({ typescript: language === 'typescript', jsx: false })]),
-      ...(language === 'json' ? [] : createPaperAutocomplete(specs)),
+      ...intellisense,
       navClick,
       runOnce,
       runKeymap,
@@ -309,9 +328,10 @@ export function CodeEditor({
         })
       }),
       paperTheme(dark, ICON_ACCENT[accent]),
+      intellisenseTheme(dark, ICON_ACCENT[accent]),
       syntaxHighlighting(paperHighlight(dark, ICON_ACCENT[accent]))
     ],
-    [accent, dark, language, specs]
+    [accent, dark, intellisense, language]
   )
 
   useEffect(() => {
@@ -452,18 +472,13 @@ export function CodeEditor({
         className={compact ? 'min-h-[8.5rem]' : 'h-full min-h-0'}
         editable={!readOnly}
         readOnly={readOnly}
-        basicSetup={{
-          foldGutter: true,
-          highlightActiveLineGutter: false,
-          lineNumbers: true,
-          searchKeymap: false
-        }}
+        basicSetup={BASIC_SETUP}
         extensions={extensions}
         onCreateEditor={(next) => {
           setView(next)
           onEditorView?.(next)
         }}
-        onChange={onChange}
+        onChange={handleChange}
       />
     </div>
   )
