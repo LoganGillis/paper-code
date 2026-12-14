@@ -179,7 +179,8 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
     saveBlockContent,
     flushSave,
     restorePageVersion,
-    createPage
+    createPage,
+    pageReloads
   } = useWorkspace()
   const { flash } = useSavedFlash()
   const preview = useJsonPreview()
@@ -199,6 +200,14 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
     setTitle(next)
   }, [])
   const [restored, setRestored] = useState(0)
+  // A script saved over this page: show the stored text, as a restore does.
+  const reloaded = pageReloads[page.id] ?? 0
+  const seenReload = useRef(reloaded)
+  useEffect(() => {
+    if (reloaded === seenReload.current) return
+    seenReload.current = reloaded
+    edit(page.content)
+  }, [edit, page.content, reloaded])
   const runner = useRunPage({ tabId: page.id, shared: true })
   const { run, running } = runner
   const [consoleHeight, setConsoleHeight] = useState(() => {

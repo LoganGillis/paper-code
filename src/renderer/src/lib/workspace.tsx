@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { IconColorId, IconName } from '@shared/icons'
-import type { Page, PageType, Space, SpaceTree, TabRef } from '@shared/api'
+import type { Page, PageType, SavedPage, Space, SpaceTree, TabRef } from '@shared/api'
 import { lockedMessage } from '@shared/locks'
 import { api } from '@/lib/rpc'
 import { DESK_PAGE_ID, buildDeskPage, isDeskPageId } from '@/lib/desk'
@@ -131,6 +131,10 @@ type WorkspaceContextValue = {
   updatePageFlags: (id: string, flags: { locked?: boolean; spellcheck?: boolean }) => Promise<void>
   /** The restored page, or null (after showing why) when it could not be restored. */
   restorePageVersion: (id: string, versionId: string) => Promise<Page | null>
+  /** Bumped for a page whose stored text changed outside its editor, so open panes reload it. */
+  pageReloads: Record<string, number>
+  /** Refreshes the sidebar and open panes after a run saved pages. */
+  reloadSavedPages: (saved: SavedPage[]) => Promise<void>
   changePageType: (id: string, type: PageType) => Promise<void>
   selectFolder: (spaceId: string, folderId: string | null) => void
   createSpace: (name: string) => Promise<void>
@@ -1242,6 +1246,30 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
     [queueWrite, refreshTree, storePage]
   )
 
+  const [pageReloads, setPageReloads] = useState<Record<string, number>>({})
+  const reloadSavedPages = useCallback(
+    async (saved: SavedPage[]) => {
+      for (const space of new Set(saved.map((item) => item.spaceId))) await refreshTree(space)
+      const cached = saved.filter((item) => item.id in pagesByIdRef.current)
+      const fresh = await Promise.all(
+        cached.map((item) => api.pages.get({ id: item.id }).catch(() => null))
+      )
+      const bumped: string[] = []
+      for (const next of fresh) {
+        if (!next) continue
+        storePage(next)
+        bumped.push(next.id)
+      }
+      if (bumped.length === 0) return
+      setPageReloads((counts) => {
+        const out = { ...counts }
+        for (const id of bumped) out[id] = (out[id] ?? 0) + 1
+        return out
+      })
+    },
+    [refreshTree, storePage]
+  )
+
   const changePageType = useCallback(
     async (id: string, type: PageType) => {
       if (isLockedPageId(id)) return
@@ -1431,6 +1459,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       flushSave,
       updatePageFlags,
       restorePageVersion,
+      pageReloads,
+      reloadSavedPages,
       archivePage,
       unarchivePage,
       changePageType,
@@ -1480,6 +1510,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       flushSave,
       updatePageFlags,
       restorePageVersion,
+      pageReloads,
+      reloadSavedPages,
       importBackup,
       importCsv,
       pasteJsonFromClipboard,
@@ -1529,6 +1561,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
   )
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>
+}
+
+/** The workspace, or null outside it (the pop-out output window). */
+export function useOptionalWorkspace(): WorkspaceContextValue | null {
+  return useContext(WorkspaceContext)
 }
 
 export function useWorkspace(): WorkspaceContextValue {

@@ -36,7 +36,7 @@ export function useRunPage({ tabId, shared = false }: { tabId: string; shared?: 
   clear: () => void
   execute: (input: RunInput | (() => Promise<RunInput | null>)) => Promise<void>
 } {
-  const { runningPageIds, setPageRunning } = useWorkspace()
+  const { runningPageIds, setPageRunning, reloadSavedPages } = useWorkspace()
   const [run, setRun] = useState<RunResult | null>(null)
   const [local, setLocal] = useState(false)
   const busy = useRef(false)
@@ -53,7 +53,11 @@ export function useRunPage({ tabId, shared = false }: { tabId: string; shared?: 
       }
       try {
         const request = typeof input === 'function' ? await input() : input
-        if (request) setRun(await api.run.execute(request))
+        if (request) {
+          const result = await api.run.execute(request)
+          setRun(result)
+          if (result.saved?.length) await reloadSavedPages(result.saved)
+        }
       } catch (cause) {
         showError(errorText(cause, 'Could not run the script'))
       } finally {
@@ -65,7 +69,7 @@ export function useRunPage({ tabId, shared = false }: { tabId: string; shared?: 
         }
       }
     },
-    [setPageRunning, shared, tabId]
+    [reloadSavedPages, setPageRunning, shared, tabId]
   )
 
   return { run, running, clear: useCallback(() => setRun(null), []), execute }

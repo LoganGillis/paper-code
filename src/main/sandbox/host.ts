@@ -12,6 +12,7 @@ import { PAGE_TYPES } from '../../shared/page-types'
 import { redactSave, secretRedactor } from '../../shared/redact'
 import {
   LogSink,
+  NOT_SAVED_AFTER_ERROR,
   SaveSink,
   checkSave,
   limitOutcome,
@@ -41,8 +42,6 @@ const STACK_LIMIT_BYTES = 2 * 1024 * 1024
 const MAX_TIMERS = 10_000
 /** Longest message the sandbox may send; the prelude stays well under it. */
 const MAX_CALL_CHARS = 8 * 1024 * 1024
-/** Why a run that ended in an error wrote none of the pages it saved. */
-export const NOT_SAVED_AFTER_ERROR = 'The script failed, so nothing was saved.'
 
 let engine: Promise<QuickJSWASMModule> | undefined
 

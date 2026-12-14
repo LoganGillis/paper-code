@@ -1,11 +1,11 @@
-import type { RunResult } from '../../shared/api'
+import type { RunReply } from '../../shared/run-limits'
 import type { RunContext } from '../sandbox/protocol'
 
 type Runner = (
   language: 'javascript' | 'typescript',
   source: string,
   context: RunContext
-) => Promise<RunResult>
+) => Promise<RunReply>
 
 let runner: Runner = async () => ({ logs: [] })
 
@@ -18,6 +18,6 @@ export function executeSnippetAsync(
   language: 'javascript' | 'typescript',
   source: string,
   context: RunContext
-): Promise<RunResult> {
+): Promise<RunReply> {
   return runner(language, source, context)
 }

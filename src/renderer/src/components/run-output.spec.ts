@@ -46,3 +46,18 @@ describe('CsvEditor', () => {
     expect(html).toContain('Insert row')
   })
 })
+
+describe('RunOutput saved pages', () => {
+  it('shows saved pages as text outside the workspace', () => {
+    const run = {
+      logs: [],
+      saved: [{ id: 'p1', spaceId: 's1', title: 'orders copy', type: 'json', action: 'created' }],
+      unsaved: [{ title: 'Frozen', type: 'csv', reason: 'locked' }]
+    } as unknown as RunResult
+    const html = renderToString(createElement(RunOutput, { run }))
+    expect(html).toContain('orders copy')
+    expect(html).toContain('Created')
+    expect(html).toContain('Not saved')
+    expect(html).not.toContain('<button')
+  })
+})

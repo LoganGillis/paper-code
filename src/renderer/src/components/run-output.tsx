@@ -1,9 +1,12 @@
 import { useMemo } from 'react'
 import type { RunResult } from '@shared/api'
 import { serializeCsv } from '@shared/csv'
+import { PAGE_TYPES } from '@shared/page-types'
 import { CsvEditor } from '@/components/csv-editor'
-import { shownRun, type ShownLog, type ShownTable } from '@/lib/run-output'
+import { IconBadge } from '@/components/icon-picker'
+import { shownRun, type ShownLog, type ShownSave, type ShownTable } from '@/lib/run-output'
 import { cn } from '@/lib/utils'
+import { useOptionalWorkspace } from '@/lib/workspace'
 
 const noop = (): void => undefined
 
@@ -59,10 +62,64 @@ function LogLine({ line }: { line: ShownLog }): React.JSX.Element {
   )
 }
 
+/** Pages the run saved, as chips that open them; plain text where pages cannot be opened. */
+function SavedPages({ saves }: { saves: ShownSave[] }): React.JSX.Element | null {
+  const workspace = useOptionalWorkspace()
+  if (saves.length === 0) return null
+  return (
+    <div className="mb-1.5 flex flex-wrap items-center gap-1.5" aria-label="Saved pages">
+      {saves.map((save, index) => {
+        const page = workspace?.pagesById[save.id]
+        const badge = (
+          <IconBadge
+            icon={page?.icon ?? PAGE_TYPES[save.type].icon}
+            color={page?.iconColor ?? PAGE_TYPES[save.type].color}
+            variant="plain"
+            className="size-3.5"
+          />
+        )
+        const label = (
+          <>
+            {badge}
+            <span className="max-w-48 truncate text-foreground">{save.title}</span>
+            <span className={cn(save.failed ? 'text-destructive' : 'text-muted-foreground')}>
+              {save.failed ? 'Not saved' : save.note}
+            </span>
+          </>
+        )
+        const chip =
+          'inline-flex h-6 max-w-full items-center gap-1.5 rounded-md border border-border/70 bg-background/60 px-2 text-[11.5px] leading-none'
+        if (save.failed || !workspace) {
+          return (
+            <span key={`${save.id}-${index}`} className={chip} title={save.note}>
+              {label}
+            </span>
+          )
+        }
+        return (
+          <button
+            key={`${save.id}-${index}`}
+            type="button"
+            className={cn(
+              chip,
+              'transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+            )}
+            title={`Open ${save.title}`}
+            onClick={() => void workspace.selectPage(save.id, save.spaceId)}
+          >
+            {label}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 export function RunOutput({ run }: { run: RunResult }): React.JSX.Element {
   const shown = useMemo(() => shownRun(run), [run])
   return (
     <div className="select-text px-3 py-2">
+      <SavedPages saves={shown.saves} />
       {shown.logs.map((line, index) => (
         <LogLine key={`${line.level}-${index}`} line={line} />
       ))}

@@ -106,6 +106,7 @@ export type SavedPageType = 'csv' | 'json'
 /** A page a run saved. */
 export type SavedPage = {
   id: string
+  spaceId: string
   title: string
   type: SavedPageType
   action: 'created' | 'replaced'

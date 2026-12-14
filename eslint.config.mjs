@@ -34,6 +34,7 @@ export default defineConfig(
           allowExportNames: [
             'useTheme',
             'useWorkspace',
+            'useOptionalWorkspace',
             'useSavedFlash',
             'buttonVariants',
             'badgeVariants',

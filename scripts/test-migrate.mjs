@@ -13,7 +13,8 @@ const result = spawnSync(
     'src/main/db-lock.test.ts',
     'src/main/procedures.test.ts',
     'src/main/transfer.test.ts',
-    'src/main/seed.test.ts'
+    'src/main/seed.test.ts',
+    'src/main/run-saves.test.ts'
   ],
   {
     stdio: 'inherit',

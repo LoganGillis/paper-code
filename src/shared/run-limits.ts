@@ -30,6 +30,9 @@ export const MAX_SAVE_TITLE = 120
 /** Main re-limits a reply at this many times the runner's limits, so it only trims a misbehaving runner. */
 export const REPLY_SCALE = 2
 
+/** Why a run that ended in an error wrote none of the pages it saved. */
+export const NOT_SAVED_AFTER_ERROR = 'The script failed, so nothing was saved.'
+
 /** A page a script asked to save. Main writes it after the run; it never reaches a window. */
 export type RunSave = { type: SavedPageType; title: string; content: string }
 
@@ -244,7 +247,9 @@ export function saveTitle(type: SavedPageType, name: unknown): string {
     throw new Error('A page name cannot have line breaks or control characters')
   }
   if (title.includes('/')) {
-    throw new Error(`"${clip(title, 80)}" has a slash. A page is saved next to its script, by title`)
+    throw new Error(
+      `"${clip(title, 80)}" has a slash. A page is saved next to its script, by title`
+    )
   }
   if (title.length > MAX_SAVE_TITLE) {
     throw new Error(`A page name can be at most ${MAX_SAVE_TITLE} characters`)
