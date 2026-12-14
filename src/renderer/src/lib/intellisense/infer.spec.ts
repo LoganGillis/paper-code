@@ -331,3 +331,26 @@ suite('helpers', () => {
     expect(signatureParams('number')).toBeNull()
   })
 })
+
+suite('parameters of the script’s own functions', () => {
+  it('takes a parameter’s type from the first call that passes one', () => {
+    const source = `import orders from 'orders'
+function top(table, n) { return table.where('status', 'paid').head(n) }
+const best = top(orders, 3)
+const pick = (rows, label = 'x') => rows.select('qty')
+const few = pick(orders)`
+    expect(shapeOf(source, 'table').t).toBe('table')
+    expect(shapeOf(source, 'n').t).toBe('number')
+    expect(columns(shapeOf(source, 'best'))).toEqual(ORDERS)
+    expect(columns(shapeOf(source, 'few'))).toEqual(['qty'])
+  })
+
+  it('gives up quietly on recursion and on names that are not the function', () => {
+    const source = `function walk(node) { return node ? walk(node.next) : node }
+function other(x) { return x }
+{ const other = (y) => y; other(1) }`
+    expect(shapeOf(source, 'node').t).toBe('unknown')
+    expect(shapeOf(source, 'x').t).toBe('unknown')
+    expect(shapeOf(source, 'y').t).toBe('number')
+  })
+})
