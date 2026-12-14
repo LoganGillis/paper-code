@@ -105,7 +105,13 @@ describe('redactSave', () => {
   })
 
   it('masks JSON text and keeps it valid when a secret sits in a number or a keyword', () => {
-    const value = { key: 'sk-live-12345', note: 'say "hi", ok', pin: 482913, on: true, n: [14829130] }
+    const value = {
+      key: 'sk-live-12345',
+      note: 'say "hi", ok',
+      pin: 482913,
+      on: true,
+      n: [14829130]
+    }
     const save = redactSave(
       { type: 'json', title: 'config', content: `${JSON.stringify(value, null, 2)}\n` },
       redact
