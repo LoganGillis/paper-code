@@ -1,4 +1,4 @@
-import type { Page, SpaceTree } from '@shared/api'
+import type { Page } from '@shared/api'
 import { GUIDE_ORDERS_ID, GUIDE_PAGE_ID, GUIDE_PRODUCTS_ID } from '@shared/guide-data'
 
 export { GUIDE_PAGE_ID, isGuidePageId } from '@shared/guide-data'
@@ -46,7 +46,7 @@ function codeMark(value: string): DocNode {
   return text(value, [{ type: 'code' }])
 }
 
-export function buildGuideDoc(_trees: Record<string, SpaceTree>): DocNode {
+export function buildGuideDoc(): DocNode {
   const content: DocNode[] = [
     paragraph(
       'Paper is a notebook for notes, tables, and scripts. This page is the built-in guide — you can run the examples, but you cannot edit the text.'
@@ -225,7 +225,7 @@ priced.groupBy('region').agg({ revenue: 'sum', qty: 'sum' })`,
   return { type: 'doc', content }
 }
 
-export function buildGuidePage(spaceId: string, trees: Record<string, SpaceTree>): Page {
+export function buildGuidePage(spaceId: string): Page {
   const now = new Date().toISOString()
   return {
     id: GUIDE_PAGE_ID,
@@ -233,7 +233,7 @@ export function buildGuidePage(spaceId: string, trees: Record<string, SpaceTree>
     folderId: null,
     title: 'Guide',
     type: 'markdown',
-    content: JSON.stringify(buildGuideDoc(trees)),
+    content: JSON.stringify(buildGuideDoc()),
     description: '',
     icon: 'BookOpen',
     iconColor: 'slate',

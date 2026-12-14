@@ -34,6 +34,7 @@ export default defineConfig(
           allowExportNames: [
             'useTheme',
             'useWorkspace',
+            'useSavedFlash',
             'buttonVariants',
             'badgeVariants',
             'NamedIcon',
@@ -42,6 +43,14 @@ export default defineConfig(
           ]
         }
       ]
+    }
+  },
+  {
+    // electron-builder hooks are plain CommonJS.
+    files: ['scripts/*.cjs'],
+    rules: {
+      '@typescript-eslint/no-require-imports': 'off',
+      '@typescript-eslint/explicit-function-return-type': 'off'
     }
   },
   eslintConfigPrettier
