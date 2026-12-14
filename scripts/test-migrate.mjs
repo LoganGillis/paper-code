@@ -10,6 +10,7 @@ const result = spawnSync(
     '--test',
     'src/main/migrate.test.ts',
     'src/main/folder-trash.test.ts',
+    'src/main/tree-undo.test.ts',
     'src/main/db-lock.test.ts',
     'src/main/procedures.test.ts',
     'src/main/transfer.test.ts',
