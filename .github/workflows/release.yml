@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   DATABASE_URL: file:./prisma/dev.db
@@ -15,8 +15,12 @@ env:
 jobs:
   macos:
     runs-on: macos-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
         with:
           version: 10
@@ -41,8 +45,12 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
         with:
           version: 10
@@ -65,9 +73,14 @@ jobs:
   publish:
     needs: [macos, windows]
     runs-on: ubuntu-latest
+    # Only this job can write. Build jobs run dependency scripts, so they stay read-only.
+    permissions:
+      contents: write
     steps:
       # gh looks up the repo through git. This job otherwise only has artifacts.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           path: dist

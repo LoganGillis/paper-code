@@ -1,6 +1,14 @@
-import { app, BrowserWindow, Menu, ipcMain, type MenuItemConstructorOptions } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  dialog,
+  ipcMain,
+  type MenuItemConstructorOptions
+} from 'electron'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
+import { createCloseFlow } from './close-flow'
 import { getPrisma } from './db'
 import { startMaintenance } from './maintenance'
 import { registerOutputWindows } from './output-window'
@@ -8,6 +16,19 @@ import { registerRpc, trustRpcWindow } from './rpc'
 import { repairSeededScripts, seedIfEmpty } from './seed'
 import { checkForUpdates, initUpdates } from './updates'
 import { createPaperWindow, loadRenderer } from './window'
+
+// The fuses already ignore Node's inspector flags; Chromium's debugging switches need this.
+const DEBUG_SWITCHES = [
+  'remote-debugging-port',
+  'remote-debugging-pipe',
+  'inspect',
+  'inspect-brk',
+  'inspect-port',
+  'inspect-wait'
+]
+if (app.isPackaged && DEBUG_SWITCHES.some((name) => app.commandLine.hasSwitch(name))) {
+  app.exit(1)
+}
 
 app.setName('Paper')
 
@@ -21,34 +42,53 @@ if (!gotLock) {
   app.quit()
 }
 
+const closeFlow = createCloseFlow({ app, ipc: ipcMain })
+let mainWindow: BrowserWindow | null = null
+
 function createWindow(): BrowserWindow {
-  const mainWindow = createPaperWindow({
+  const win = createPaperWindow({
     title: 'Paper',
     width: 1120,
     height: 760,
     minWidth: 880,
     minHeight: 600
   })
-  trustRpcWindow(mainWindow)
+  trustRpcWindow(win)
+  closeFlow.guard(win)
+  mainWindow = win
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null
+  })
 
-  mainWindow.webContents.on('before-input-event', (event, input) => {
+  win.webContents.on('before-input-event', (event, input) => {
     const mod = process.platform === 'darwin' ? input.meta : input.control
     if (mod && !input.alt && !input.shift && input.key.toLowerCase() === 'w') {
       event.preventDefault()
-      mainWindow.webContents.send('paper:close-tab')
+      win.webContents.send('paper:close-tab')
     }
   })
 
-  mainWindow.webContents.on('context-menu', (_event, params) => {
-    if (!params.misspelledWord && params.dictionarySuggestions.length === 0) return
-    mainWindow.webContents.send('paper:spell-context', {
-      misspelledWord: params.misspelledWord,
-      suggestions: params.dictionarySuggestions
-    })
-  })
+  loadRenderer(win)
+  return win
+}
 
-  loadRenderer(mainWindow)
-  return mainWindow
+function showMainWindow(): void {
+  if (!mainWindow) {
+    createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function databaseProblem(): string | null {
+  try {
+    getPrisma()
+    return null
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
 }
 
 function installMenu(): void {
@@ -141,7 +181,7 @@ app.whenReady().then(async () => {
     copyright: 'Copyright © 2026 Logan Gillis'
   })
   installMenu()
-  initUpdates()
+  initUpdates(() => closeFlow.flushAll())
 
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)
@@ -160,10 +200,19 @@ app.whenReady().then(async () => {
   }
 
   createWindow()
+  const problem = databaseProblem()
+  if (problem) {
+    void dialog.showMessageBox({
+      type: 'error',
+      message: 'Paper could not open its database.',
+      detail: `Pages will not load or save until this is fixed.\n\n${problem}`
+    })
+  }
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (!mainWindow) createWindow()
   })
+  app.on('second-instance', showMainWindow)
 })
 
 app.on('window-all-closed', () => {

@@ -22,6 +22,18 @@ asarUnpack:
   - '**/bindings/**'
 beforePack: scripts/before-pack.cjs
 afterPack: scripts/after-pack.cjs
+# See docs/release.md. The script runner is a utilityProcess, so it does not need runAsNode.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  # Paper stores no cookies. On, it reads the keychain at every launch, and an unsigned build
+  # (new hash each release) would show a keychain prompt after every update.
+  enableCookieEncryption: false
+  # Flipping fuses breaks the linker signature, and an unsigned arm64 app then fails to launch.
+  resetAdHocDarwinSignature: true
 extraResources:
   - from: prisma/migrations
     to: prisma/migrations

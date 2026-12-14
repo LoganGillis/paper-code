@@ -39,22 +39,19 @@ function sendState(slot: Slot): void {
   slot.window.webContents.send('paper:output-state', snapshot)
 }
 
-function remember(snapshot: OutputSnapshot, owner: WebContents): Slot | undefined {
-  snapshots.set(snapshot.key, snapshot)
-  const existing = slots.get(snapshot.key)
-  if (!existing || existing.window.isDestroyed()) return undefined
-  existing.owner = owner
-  sendState(existing)
-  return existing
+function openSlot(key: string): Slot | undefined {
+  const slot = slots.get(key)
+  return slot && !slot.window.isDestroyed() ? slot : undefined
 }
 
 export function registerOutputWindows(): void {
   ipcMain.handle('paper:output-open', (event, snapshot: OutputSnapshot) => {
     if (!isSnapshot(snapshot) || slotFor(event.sender)) return
-    const existing = slots.get(snapshot.key)
-    if (existing && !existing.window.isDestroyed() && !mayControl(existing, event.sender)) return
-    const open = remember(snapshot, event.sender)
+    const open = openSlot(snapshot.key)
     if (open) {
+      if (!mayControl(open, event.sender)) return
+      snapshots.set(snapshot.key, snapshot)
+      sendState(open)
       open.window.show()
       open.window.focus()
       return
@@ -72,21 +69,33 @@ export function registerOutputWindows(): void {
       const [x, y] = parent.getPosition()
       win.setPosition(x + 56, y + 48)
     }
-    const slot: Slot = { key: snapshot.key, window: win, owner: event.sender }
+    const owner = event.sender
+    const slot: Slot = { key: snapshot.key, window: win, owner }
     slots.set(snapshot.key, slot)
     snapshots.set(snapshot.key, snapshot)
+    const closeWithOwner = (): void => {
+      if (!win.isDestroyed()) win.close()
+    }
+    owner.once('destroyed', closeWithOwner)
     win.on('closed', () => {
-      if (slots.get(snapshot.key)?.window === win) slots.delete(snapshot.key)
-      if (!slot.owner.isDestroyed()) slot.owner.send('paper:output-closed', snapshot.key)
+      if (slots.get(snapshot.key)?.window === win) {
+        slots.delete(snapshot.key)
+        snapshots.delete(snapshot.key)
+      }
+      if (!owner.isDestroyed()) {
+        owner.removeListener('destroyed', closeWithOwner)
+        owner.send('paper:output-closed', snapshot.key)
+      }
     })
     loadRenderer(win, `paper=output&key=${encodeURIComponent(snapshot.key)}`)
   })
 
   ipcMain.on('paper:output-update', (event, snapshot: OutputSnapshot) => {
     if (!isSnapshot(snapshot) || slotFor(event.sender)) return
-    const existing = slots.get(snapshot.key)
-    if (existing && !existing.window.isDestroyed() && !mayControl(existing, event.sender)) return
-    remember(snapshot, event.sender)
+    const open = openSlot(snapshot.key)
+    if (!open || !mayControl(open, event.sender)) return
+    snapshots.set(snapshot.key, snapshot)
+    sendState(open)
   })
 
   ipcMain.handle('paper:output-dock', (event, key: string) => {

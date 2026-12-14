@@ -13,7 +13,8 @@ declare global {
       onCloseTab: (callback: () => void) => () => void
       onUpdateStatus: (callback: (status: UpdateStatus) => void) => () => void
       setTitle: (title: string) => void
-      onSpellContext: (
+      /** Removed from the preload (always undefined). Delete once the editor uses `spelling`. */
+      onSpellContext?: (
         callback: (payload: { misspelledWord: string; suggestions: string[] }) => void
       ) => () => void
       openOutput: (snapshot: OutputSnapshot) => Promise<void>
