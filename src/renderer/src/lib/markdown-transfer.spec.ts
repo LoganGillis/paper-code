@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { paperDocSchema } from '@/lib/testing/doc-schema'
-import { docToMarkdown, markdownToDoc } from './markdown-transfer'
+import { docToMarkdown, markdownToDoc } from '@shared/markdown-transfer'
 
 type Json = Record<string, unknown>
 
