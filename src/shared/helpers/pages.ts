@@ -1,5 +1,20 @@
 import type { SavedPageType } from '../api'
 import { serializeCsv } from '../csv'
+import {
+  clone,
+  deepEqual,
+  deepMerge,
+  flatten,
+  getPath,
+  jsonDiff,
+  leafPaths,
+  omit,
+  parseJsonLoose,
+  pick,
+  setPath,
+  sortKeys,
+  unflatten
+} from './json-tools'
 import { $Table, cellString } from './table'
 
 /** Hands a page to the host to save next to the running script. Throws when it is refused. */
@@ -50,7 +65,11 @@ export function jsonContent(value: unknown, indent: number | string = 2): string
 }
 
 /** The methods on `$csv`. */
-export function csvStatics(save: SavePage): { save: (name: unknown, data: unknown) => $Table } {
+export function csvStatics(save: SavePage): {
+  save: (name: unknown, data: unknown) => $Table
+  parse: (text: unknown) => $Table
+  stringify: (data: unknown) => string
+} {
   return {
     save(name, data) {
       if (data === undefined) {
@@ -59,12 +78,37 @@ export function csvStatics(save: SavePage): { save: (name: unknown, data: unknow
       const content = csvContent(data)
       save('csv', name, content)
       return $Table.fromCsv(content)
+    },
+    parse(text) {
+      if (typeof text !== 'string') throw new Error('$csv.parse takes CSV text')
+      return $Table.fromCsv(text)
+    },
+    stringify(data) {
+      if (data === undefined) throw new Error('$csv.stringify takes a table, a list, or an object')
+      return typeof data === 'string' ? data : tableCsv($Table.from(data))
     }
   }
 }
 
 /** The methods on `$json`. */
-export function jsonStatics(save: SavePage): { save: (name: unknown, value: unknown) => unknown } {
+export function jsonStatics(save: SavePage): {
+  save: (name: unknown, value: unknown) => unknown
+  parse: (text: unknown) => unknown
+  stringify: (value: unknown, indent?: number | string) => string
+  toTable: (value: unknown) => $Table
+  get: (value: unknown, path: unknown, fallback?: unknown) => unknown
+  set: (value: unknown, path: unknown, next: unknown) => unknown
+  pick: (value: unknown, ...keys: unknown[]) => Record<string, unknown>
+  omit: (value: unknown, ...keys: unknown[]) => Record<string, unknown>
+  merge: (...values: unknown[]) => unknown
+  clone: <T>(value: T) => T
+  equal: (a: unknown, b: unknown) => boolean
+  diff: (a: unknown, b: unknown) => unknown[]
+  flatten: (value: unknown) => Record<string, unknown>
+  unflatten: (value: unknown) => unknown
+  sortKeys: (value: unknown) => unknown
+  paths: (value: unknown) => string[]
+} {
   return {
     save(name, value) {
       if (value === undefined) {
@@ -73,6 +117,21 @@ export function jsonStatics(save: SavePage): { save: (name: unknown, value: unkn
       const content = `${jsonContent(value)}\n`
       save('json', name, content)
       return JSON.parse(content) as unknown
-    }
+    },
+    parse: parseJsonLoose,
+    stringify: (value, indent = 2) => jsonContent(value, indent),
+    toTable: (value) => $Table.fromJson(value),
+    get: getPath,
+    set: setPath,
+    pick: (value, ...keys) => pick(value, keys),
+    omit: (value, ...keys) => omit(value, keys),
+    merge: deepMerge,
+    clone,
+    equal: deepEqual,
+    diff: (a, b) => jsonDiff(a, b),
+    flatten,
+    unflatten,
+    sortKeys,
+    paths: leafPaths
   }
 }

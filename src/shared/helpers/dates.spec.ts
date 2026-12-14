@@ -137,3 +137,64 @@ describe('format', () => {
     expect(at.format('[]YYYY')).toBe('2026')
   })
 })
+
+describe('$Date quarters, weeks, business days, and words', () => {
+  it('knows quarters and ISO weeks', () => {
+    const day = $date('2026-08-18')
+    expect(day.quarter).toBe(3)
+    expect(day.startOfQuarter().toString()).toBe('2026-07-01')
+    expect(day.endOfQuarter().toString()).toBe('2026-09-30')
+    expect(day.add(1, 'quarter').toString()).toBe('2026-11-18')
+    expect($date('2026-01-01').isoWeek).toBe(1)
+    expect($date('2027-01-01').isoWeek).toBe(53)
+    expect($date('2027-01-01').isoWeekYear).toBe(2026)
+    expect($date('2026-12-31').dayOfYear).toBe(365)
+    expect($date('2028-02-10').daysInMonth).toBe(29)
+    expect($date('2026-12-31').diff($date('2026-01-01'), 'quarter')).toBe(3)
+  })
+
+  it('counts and steps business days', () => {
+    const friday = $date('2026-08-21')
+    expect(friday.addBusinessDays(1).toString()).toBe('2026-08-24')
+    expect(friday.addBusinessDays(-5).toString()).toBe('2026-08-14')
+    expect($date('2026-08-22').addBusinessDays(1).toString()).toBe('2026-08-24')
+    expect(friday.businessDiff($date('2026-08-17'))).toBe(4)
+    expect($date('2026-08-17').businessDiff(friday)).toBe(-4)
+    expect($date('2026-08-31').businessDiff($date('2026-08-01'))).toBe(21)
+  })
+
+  it('says how far apart two dates are in words', () => {
+    const day = $date('2026-08-18')
+    expect(day.addDays(3).relativeTo(day)).toBe('in 3 days')
+    expect(day.subDays(1).relativeTo(day)).toBe('yesterday')
+    expect(day.relativeTo(day)).toBe('today')
+    expect(day.subDays(21).relativeTo(day)).toBe('3 weeks ago')
+    expect(day.addMonths(5).relativeTo(day)).toBe('in 5 months')
+    expect(day.subYears(3).relativeTo(day)).toBe('3 years ago')
+    const now = $time(2026, 8, 18, 12, 0)
+    expect(now.subMinutes(5).relativeTo(now)).toBe('5 minutes ago')
+    expect(now.addHours(2).relativeTo(now)).toBe('in 2 hours')
+    expect(now.addSeconds(10).relativeTo(now)).toBe('just now')
+    expect(day.fromNow(() => new Date(2026, 7, 20))).toBe('2 days ago')
+  })
+
+  it('parses with a format and builds ranges', () => {
+    expect($date.parse('02/03/2026', 'DD/MM/YYYY').toString()).toBe('2026-03-02')
+    expect($date.parse('Mar 2, 2026 3:04 PM', 'MMM D, YYYY h:mm A').toString()).toBe(
+      '2026-03-02 15:04:00'
+    )
+    expect($date.parse('2026-03-02').toString()).toBe('2026-03-02')
+    expect(() => $date.parse('31/02/2026', 'DD/MM/YYYY')).toThrow('Cannot parse "31/02/2026"')
+    expect(() => $date.parse('x', 'DD/MM/YYYY')).toThrow('Cannot parse')
+    const range = $date.range('2026-03-30', '2026-04-02')
+    expect(range.map(String)).toEqual(['2026-03-30', '2026-03-31', '2026-04-01', '2026-04-02'])
+    expect($date.range('2026-01-31', '2026-05-01', 1, 'month').map(String)).toEqual([
+      '2026-01-31',
+      '2026-02-28',
+      '2026-03-31',
+      '2026-04-30'
+    ])
+    expect(() => $date.range('2026-01-01', '2026-02-01', 0)).toThrow('whole number')
+    expect($date.range('2026-02-01', '2026-01-01')).toEqual([])
+  })
+})

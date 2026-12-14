@@ -2,6 +2,7 @@
 // created here or is a QuickJS built-in. The host is reached only through one bridge function kept
 // in this closure, and only strings cross it. The host checks everything that comes back.
 import { installDateHelpers } from '../../shared/helpers/dates'
+import { formatHelpers } from '../../shared/helpers/format'
 import { csvStatics, jsonStatics, type SavePage } from '../../shared/helpers/pages'
 import { installSecretHelpers, isSecretBag } from '../../shared/helpers/secret-bag'
 import { $Table } from '../../shared/helpers/table'
@@ -485,5 +486,6 @@ expose(
   )
 )
 installDateHelpers(global)
+expose('$fmt', Object.freeze({ ...formatHelpers }))
 defineProperty(global, '$Table', { configurable: true, enumerable: true, value: $Table })
 hide(HOOKS_GLOBAL, { main, flush, fire } satisfies Hooks)

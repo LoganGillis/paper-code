@@ -266,12 +266,7 @@ export function requirePage(
  * The live pages a script on `from` replaces when it saves `title` as `type`: same space, same
  * folder, same type, same title. More than one means the save cannot tell which.
  */
-export function savedPageTargets(
-  pages: Page[],
-  from: Page,
-  type: PageType,
-  title: string
-): Page[] {
+export function savedPageTargets(pages: Page[], from: Page, type: PageType, title: string): Page[] {
   return pages.filter(
     (page) =>
       page.spaceId === from.spaceId &&

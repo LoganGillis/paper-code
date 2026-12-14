@@ -566,7 +566,11 @@ describe('sandbox page saves', () => {
     const out = await run('$json.save("Data copy", $csv("Data"))')
     expect(out.error).toBeUndefined()
     expect(out.saves).toEqual([
-      { type: 'json', title: 'Data copy', content: '[\n  {\n    "n": 1\n  },\n  {\n    "n": 2\n  }\n]\n' }
+      {
+        type: 'json',
+        title: 'Data copy',
+        content: '[\n  {\n    "n": 1\n  },\n  {\n    "n": 2\n  }\n]\n'
+      }
     ])
     expect(out.resultObject).toEqual([{ n: 1 }, { n: 2 }])
     expect(out).not.toHaveProperty('saved')
@@ -647,7 +651,9 @@ describe('sandbox page saves', () => {
 
   it('saves nothing when the script fails or times out, and says so', async () => {
     const reason = 'The script failed, so nothing was saved.'
-    const failed = await run('$json.save("a", [1]); $csv.save("b", [{ x: 1 }]); throw new Error("no")')
+    const failed = await run(
+      '$json.save("a", [1]); $csv.save("b", [{ x: 1 }]); throw new Error("no")'
+    )
     expect(failed.error).toBe('no')
     expect(failed.saves).toBeUndefined()
     expect(failed.unsaved).toEqual([
@@ -732,7 +738,8 @@ describe('sandbox page saves', () => {
     const out = await runInSandbox(
       {
         language: 'javascript',
-        source: '$csv.save("orders", $csv("orders").assign({ big: (row) => row.qty > 2 })); $csv("orders").columns.join()',
+        source:
+          '$csv.save("orders", $csv("orders").assign({ big: (row) => row.qty > 2 })); $csv("orders").columns.join()',
         context: { page: guide, pages: [sample, ...pages], spaces, folders }
       },
       prelude
@@ -740,5 +747,78 @@ describe('sandbox page saves', () => {
     expect(out.error).toBeUndefined()
     expect(out.result).toBe('order_id,qty,big')
     expect(out.saves).toHaveLength(1)
+  })
+})
+
+describe('helper library in the script engine', () => {
+  const orders = makePage({
+    id: 'o1',
+    title: 'orders',
+    spaceId: 'ws',
+    content:
+      'order_id,region,status,qty,sku\n1,East,paid,3,TEA\n2,West,paid,2,MUG\n3,East,pending,1,TEA\n'
+  })
+  const go = async (source: string): Promise<string | undefined> => {
+    const out = await runInSandbox(
+      {
+        language: 'javascript',
+        source,
+        context: { page: script, pages: [orders, ...pages], spaces, folders }
+      },
+      prelude
+    )
+    if (out.error) throw new Error(out.error)
+    return out.result
+  }
+
+  it('converts CSV and JSON both ways', async () => {
+    expect(await go('$json.stringify($csv("orders").select("order_id", "qty"), 0)')).toBe(
+      '[{"order_id":1,"qty":3},{"order_id":2,"qty":2},{"order_id":3,"qty":1}]'
+    )
+    expect(await go('$csv.stringify($json.parse("[{\'a\': 1, /* c */ }]"))')).toBe('a\n1\n')
+    expect(await go('$csv.parse("x,y\\n1,2").columns.join()')).toBe('x,y')
+    expect(await go('$Table.from({ data: [{ a: 1 }] }).toMarkdown()')).toBe('| a |\n| --- |\n| 1 |')
+    expect(await go('$json.toTable([{ a: { b: 1 } }]).columns.join()')).toBe('a.b')
+  })
+
+  it('reshapes, ranks, and summarises', async () => {
+    expect(await go('JSON.stringify($csv("orders").pivot("region", "status", "qty").rows)')).toBe(
+      '[{"region":"East","paid":3,"pending":1},{"region":"West","paid":2,"pending":null}]'
+    )
+    expect(await go('$csv("orders").describe().find("column", "qty").mean')).toBe('2')
+    expect(await go('$csv("orders").rank("qty").pluck("rank").join()')).toBe('1,2,3')
+    expect(
+      await go(
+        '$csv("orders").groupBy("region").map((rows, key) => key.region + rows.length).join()'
+      )
+    ).toBe('East2,West1')
+    expect(await go('$csv("orders").cast({ qty: "string" }).first().qty')).toBe('3')
+    expect(await go('$csv("orders").countBy("sku").toTsv()')).toBe('sku\tcount\nTEA\t2\nMUG\t1')
+  })
+
+  it('has JSON tools, dates, and formatting without Intl', async () => {
+    expect(await go('$json.get({ a: [{ b: 7 }] }, "a[0].b")')).toBe('7')
+    expect(await go('$json.paths($json.set({}, "x.y", 1)).join()')).toBe('x.y')
+    expect(await go('$json.diff({ a: 1 }, { a: 2 }).length')).toBe('1')
+    expect(await go('$date.parse("02/03/2026", "DD/MM/YYYY").addBusinessDays(5).toString()')).toBe(
+      '2026-03-09'
+    )
+    expect(await go('$date.range("2026-01-01", "2026-01-03").length')).toBe('3')
+    expect(await go('$date("2026-08-18").isoWeek + "/" + $date("2026-08-18").quarter')).toBe('34/3')
+    expect(
+      await go(
+        '[$fmt.number(1234567.891), $fmt.money(-3.5, "€"), $fmt.percent(0.125, 1), $fmt.bytes(1536), $fmt.duration(3900000), $fmt.plural(2, "city"), $fmt.slug("Héllo Wörld"), $fmt.title("big dog")].join("|")'
+      )
+    ).toBe('1,234,567.89|-€3.50|12.5%|1.5 KB|1h 5m|2 cities|hello-world|Big Dog')
+  })
+
+  it('gives readable errors', async () => {
+    await expect(go('$csv("orders").top("price")')).rejects.toThrow(
+      'top: no column "price". The columns are order_id, region, status, qty, sku.'
+    )
+    await expect(go('$csv("orders").groupBy("region").agg({ qty: "avg" })')).rejects.toThrow(
+      'Unknown aggregate "avg" for "qty"'
+    )
+    await expect(go('$fmt.money("lots")')).rejects.toThrow('$fmt.money takes a number')
   })
 })
