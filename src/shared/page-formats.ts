@@ -29,6 +29,8 @@ export type PageFormat = {
 export type FormatOptions = {
   /** Label for an inline page link or an embedded page. */
   pageTitle?: (pageId: string) => string | undefined
+  /** False leaves list bullets and numbers out of plain text, for counting words. */
+  listMarkers?: boolean
 }
 
 const MARKDOWN: PageFormat = { id: 'markdown', label: 'Markdown', extension: '.md' }
@@ -97,10 +99,11 @@ function listLines(node: DocNode, options: FormatOptions): string[] {
   const first = Number.isInteger(start) ? start : 1
   const out: string[] = []
   kids(node).forEach((item, index) => {
-    const bullet = node.type === 'orderedList' ? `${first + index}.` : '-'
+    const bullet = node.type === 'orderedList' ? `${first + index}. ` : '- '
+    const mark = options.listMarkers === false ? '' : bullet
     const lines = blockLines(kids(item), options, false)
-    const pad = ' '.repeat(bullet.length + 1)
-    out.push(`${bullet} ${lines[0] ?? ''}`.trimEnd())
+    const pad = ' '.repeat(mark.length)
+    out.push(`${mark}${lines[0] ?? ''}`.trimEnd())
     for (const line of lines.slice(1)) out.push(line ? `${pad}${line}` : '')
   })
   return out
