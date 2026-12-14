@@ -39,24 +39,20 @@ export async function copyChartImage(svg: SVGSVGElement, background: string): Pr
   const height = Math.max(1, Math.round(box.height))
   const scale = 2
   const markup = standalone(svg, width, height)
-  const url = URL.createObjectURL(new Blob([markup], { type: 'image/svg+xml' }))
-  try {
-    const image = new Image()
-    image.decoding = 'async'
-    image.src = url
-    await image.decode()
-    const canvas = document.createElement('canvas')
-    canvas.width = width * scale
-    canvas.height = height * scale
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('No canvas to draw on')
-    context.fillStyle = background
-    context.fillRect(0, 0, canvas.width, canvas.height)
-    context.drawImage(image, 0, 0, canvas.width, canvas.height)
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
-    if (!blob) throw new Error('Could not make the image')
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
-  } finally {
-    URL.revokeObjectURL(url)
-  }
+  const image = new Image()
+  image.decoding = 'async'
+  // The page's CSP allows data: images but not blob: ones.
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`
+  await image.decode()
+  const canvas = document.createElement('canvas')
+  canvas.width = width * scale
+  canvas.height = height * scale
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('No canvas to draw on')
+  context.fillStyle = background
+  context.fillRect(0, 0, canvas.width, canvas.height)
+  context.drawImage(image, 0, 0, canvas.width, canvas.height)
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+  if (!blob) throw new Error('Could not make the image')
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
 }
