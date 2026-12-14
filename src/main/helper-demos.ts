@@ -58,7 +58,7 @@ const failed = checks.filter((item) => !item.ok)
 console.log('')
 console.log(checks.length - failed.length + '/' + checks.length + ' checks passed')
 if (failed.length) throw new Error(failed.length + ' date helper checks failed')
-{ passed: checks.length - failed.length, failed: failed.length, today: $today.toString(), now: $now.toString() }
+({ passed: checks.length - failed.length, failed: failed.length, today: $today.toString(), now: $now.toString() })
 `
 
 const DATE_EDGES_SCRIPT = `console.log('format     ', $today.format('dddd, MMMM D, YYYY'))
@@ -84,7 +84,7 @@ if ($today.previous('monday') >= $today && $today.weekdayName !== 'Monday') {
   throw new Error('previous monday should be before today unless today is Monday')
 }
 
-{ ok: true, formatted: $today.format('dddd, MMMM D, YYYY') }
+({ ok: true, formatted: $today.format('dddd, MMMM D, YYYY') })
 `
 
 const ORDERS_CSV = `order_id,date,customer,region,sku,qty,status
@@ -165,7 +165,7 @@ const failed = checks.filter((item) => !item.ok)
 console.log('')
 console.log(checks.length - failed.length + '/' + checks.length + ' checks passed')
 if (failed.length) throw new Error(failed.length + ' csv helper checks failed')
-{ passed: checks.length - failed.length, failed: failed.length, rows: orders.length }
+({ passed: checks.length - failed.length, failed: failed.length, rows: orders.length })
 `
 
 const CSV_EDGES_SCRIPT = `import employees from 'employees'
@@ -193,7 +193,7 @@ if (!renamed.columns.includes('start_date')) throw new Error('rename failed')
 if (stacked.length !== 4) throw new Error('concat should stack 2+2')
 if (restock.length !== 1 || restock[0].sku !== 'SKU-LMP') throw new Error('stock filter')
 
-{ ok: true, employees: employees.length, products: products.length }
+({ ok: true, employees: employees.length, products: products.length })
 `
 
 export async function ensureHelperDemos(): Promise<void> {

@@ -193,6 +193,7 @@ function PageRow({
               value={displayTitle(page.title)}
               className="min-w-0 flex-1"
               disabled={page.locked}
+              maxLength={120}
               onCommit={(title) => void renamePage(page.id, title)}
             />
           </button>
@@ -368,6 +369,7 @@ function FolderRow({
             >
               <EditableLabel
                 value={folder.name}
+                maxLength={80}
                 onCommit={(name) => void renameFolder(folder.id, name)}
               />
             </button>
@@ -562,6 +564,7 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
               <EditableLabel
                 value={tree.space.name}
                 className="text-[13px] font-medium"
+                maxLength={80}
                 onCommit={(name) => void renameSpace(tree.space.id, name)}
               />
             </button>

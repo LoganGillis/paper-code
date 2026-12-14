@@ -639,6 +639,8 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
               accent={page.iconColor}
               restoreFocus={active && preserveEditorFocus}
               onRun={() => void onRun()}
+              pageId={blockRef ? blockRef.pageId : page.id}
+              spaceId={page.spaceId}
               value={source}
               readOnly={locked}
               language={language}
