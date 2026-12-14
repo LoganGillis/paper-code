@@ -1,50 +1,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorView } from '@codemirror/view'
 import { toast } from 'sonner'
-import {
-  ArrowLeft,
-  Braces,
-  ChartColumn,
-  ClipboardPaste,
-  Eraser,
-  PanelBottom,
-  Plus,
-  SquareArrowOutUpRight,
-  Table2,
-  X
-} from 'lucide-react'
+import { ArrowLeft, Eraser, PanelBottom, Plus, SquareArrowOutUpRight, X } from 'lucide-react'
 import { defaultPageTitle } from '@shared/titles'
 import { ICON_ACCENT } from '@shared/icons'
 import { PAGE_TYPES } from '@shared/page-types'
 import type { Page } from '@shared/api'
 import { useWorkspace } from '@/lib/workspace'
 import { Button } from '@/components/ui/button'
-import { EmptyState } from '@/components/empty-state'
 import { CodeEditor } from '@/components/code-editor'
 import { createDebouncer, type DebouncedSave } from '@/lib/debounced-save'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { PAGE_TITLE_MAX } from '@/lib/pages'
-import { jumpTo, replaceDoc } from '@/lib/editor-jump'
+import { replaceDoc } from '@/lib/editor-jump'
 import { undoWrite } from '@/lib/undo-write'
 import { commitOpenEdits } from '@/lib/open-edits'
-import { resolveJsonFormat, resolveJsonPaste } from '@/lib/json-actions'
+import { resolveJsonPaste } from '@/lib/json-actions'
 import { useJsonPreview } from '@/lib/json-preview'
 import { clearError, errorText, showError, showUndo } from '@/lib/notify'
-import { CsvChart } from '@/components/csv-chart'
-import { CsvEditor } from '@/components/csv-editor'
+import { CsvPane } from '@/components/csv-pane'
+import { JsonPane } from '@/components/json-pane'
 import { IconBadge, IconPicker } from '@/components/icon-picker'
 import { MarkdownEditor } from '@/components/markdown-editor'
 import { DeskBlotter } from '@/components/desk-blotter'
 import { isDeskPageId } from '@/lib/desk'
 import { isGuidePageId } from '@/lib/guide'
 import { blockText, findRunBlock, parseBlockPageId } from '@/lib/run-block'
-import { loadChartSpec, saveChartSpec, type ChartSpec } from '@/lib/chart-data'
 import { clearRunDraft, setRunDraft } from '@/lib/run-drafts'
 import { useRunPage } from '@/lib/run-page'
 import { PageHeader } from '@/components/page-header'
 import { RunButton } from '@/components/run-button'
 import { cn } from '@/lib/utils'
-import { EditorBar, EditorBarButton, Segmented } from '@/components/editor-bar'
+import { EditorBar, Segmented } from '@/components/editor-bar'
 import { PageActions } from '@/components/page-actions'
 import { RunOutput } from '@/components/run-output'
 import { useSavedFlash } from '@/components/saved-flash'
@@ -346,12 +333,6 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
     if (next != null) writeJson(next.text, next.asText ? 'Pasted as text' : 'Pasted JSON')
   }, [createPage, page.spaceId, preview, writeJson])
 
-  const formatJson = useCallback(async () => {
-    const next = await resolveJsonFormat(sourceRef.current, preview, (offset) =>
-      jumpTo(jsonViewRef.current, offset)
-    )
-    if (next != null) writeJson(next, 'Formatted JSON')
-  }, [preview, writeJson])
   const locked =
     isGuidePageId(page.id) ||
     page.locked ||
@@ -362,10 +343,6 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
   const isCsv = page.type === 'csv'
   const isJson = page.type === 'json'
   const toolPage = PAGE_TYPES[page.type].kind !== 'markdown'
-  const [csvView, setCsvView] = useState<'table' | 'chart'>(() =>
-    window.localStorage.getItem(`paper.csvView.${page.id}`) === 'chart' ? 'chart' : 'table'
-  )
-  const [chartSpec, setChartSpec] = useState<ChartSpec | null>(() => loadChartSpec(page.id))
 
   useEffect(() => {
     if (!active) return
@@ -503,110 +480,35 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
       ) : null}
 
       {isCsv ? (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-t border-border/50">
-          <EditorBar type="csv">
-            <Segmented
-              value={csvView}
-              options={[
-                { id: 'table', label: 'Table', icon: Table2 },
-                { id: 'chart', label: 'Chart', icon: ChartColumn }
-              ]}
-              onChange={(id) => {
-                setCsvView(id)
-                window.localStorage.setItem(`paper.csvView.${page.id}`, id)
-              }}
-            />
-          </EditorBar>
-          {csvView === 'table' ? (
-            <CsvEditor
-              active={active}
-              content={source}
-              readOnly={locked}
-              onChange={(next) => {
-                if (locked) return
-                edit(next)
-                saveContent(next)
-              }}
-            />
-          ) : (
-            <CsvChart
-              content={source}
-              spec={chartSpec ?? undefined}
-              accent={page.iconColor}
-              height={320}
-              onSpecChange={(next) => {
-                setChartSpec(next)
-                saveChartSpec(page.id, next)
-              }}
-            />
-          )}
-        </div>
+        <CsvPane
+          page={page}
+          active={active}
+          locked={locked}
+          source={source}
+          onChange={(next) => {
+            if (locked) return
+            edit(next)
+            saveContent(next)
+          }}
+        />
       ) : null}
 
       {isJson ? (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-t border-border/50">
-          <EditorBar type="json">
-            <EditorBarButton
-              className="text-muted-foreground"
-              disabled={locked}
-              aria-label="Paste JSON from clipboard"
-              onClick={() => void pasteJson()}
-            >
-              <ClipboardPaste className="size-3.5" />
-              Paste
-            </EditorBarButton>
-            <EditorBarButton
-              className="text-muted-foreground"
-              disabled={locked}
-              aria-label="Format JSON"
-              onClick={() => void formatJson()}
-            >
-              <Braces className="size-3.5" />
-              Format
-            </EditorBarButton>
-          </EditorBar>
-          <div className="relative min-h-0 flex-1 overflow-hidden">
-            <CodeEditor
-              active={active}
-              accent={page.iconColor}
-              restoreFocus={active && preserveEditorFocus}
-              value={source}
-              readOnly={locked}
-              language="json"
-              onFormat={locked ? undefined : () => void formatJson()}
-              onEditorView={(view) => {
-                jsonViewRef.current = view
-              }}
-              onChange={(content) => {
-                if (locked) return
-                edit(content)
-                saveContent(content)
-              }}
-            />
-            {!source.trim() ? (
-              <EmptyState
-                icon={Braces}
-                className="pointer-events-none absolute inset-0"
-                action={
-                  locked ? null : (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="pointer-events-auto"
-                      onClick={() => void pasteJson()}
-                    >
-                      <ClipboardPaste className="size-3.5" />
-                      Paste JSON
-                    </Button>
-                  )
-                }
-              >
-                This JSON page is empty. Type or paste some JSON.
-              </EmptyState>
-            ) : null}
-          </div>
-        </div>
+        <JsonPane
+          page={page}
+          active={active}
+          locked={locked}
+          source={source}
+          restoreFocus={active && preserveEditorFocus}
+          viewRef={jsonViewRef}
+          onPaste={() => void pasteJson()}
+          onWrite={writeJson}
+          onChange={(content) => {
+            if (locked) return
+            edit(content)
+            saveContent(content)
+          }}
+        />
       ) : null}
 
       {isCode ? (
