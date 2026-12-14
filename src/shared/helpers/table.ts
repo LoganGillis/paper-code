@@ -1,4 +1,6 @@
-import { headerNames, parseCsv, serializeCsv } from '../csv'
+import { coerceCell, headerNames, parseCsv, serializeCsv } from '../csv'
+
+export { coerceCell }
 
 // The renderer bundles this file, so it cannot import `node:util` for the symbol.
 const INSPECT = Symbol.for('nodejs.util.inspect.custom')
@@ -10,21 +12,6 @@ export type AggSpec = Record<string, AggName | ((rows: Row[]) => unknown)>
 const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i
 const INDEX = /^(?:0|[1-9]\d*)$/
 const HEADER = Symbol('columns')
-
-export function coerceCell(value: string): unknown {
-  const trimmed = value.trim()
-  if (trimmed === '') return ''
-  const lower = trimmed.toLowerCase()
-  if (lower === 'true') return true
-  if (lower === 'false') return false
-  if (trimmed === 'null') return null
-  if (!NUMBER.test(trimmed)) return value
-  // IDs like 02134 and integers past 2^53 would lose digits as numbers.
-  if (/^[+-]?0\d/.test(trimmed)) return value
-  const number = Number(trimmed)
-  if (/^[+-]?\d+$/.test(trimmed) && !Number.isSafeInteger(number)) return value
-  return number
-}
 
 export function asNumber(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value

@@ -197,3 +197,21 @@ export function clipboardToCsv(text: string): string {
     .filter((row) => row.some((cell) => cell))
   return `${serializeCsv(rows)}\n`
 }
+
+const NUMBER = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i
+
+/** The value a CSV cell stands for: numbers, `true` / `false`, and `null` are read as such. */
+export function coerceCell(value: string): unknown {
+  const trimmed = value.trim()
+  if (trimmed === '') return ''
+  const lower = trimmed.toLowerCase()
+  if (lower === 'true') return true
+  if (lower === 'false') return false
+  if (trimmed === 'null') return null
+  if (!NUMBER.test(trimmed)) return value
+  // IDs like 02134 and integers past 2^53 would lose digits as numbers.
+  if (/^[+-]?0\d/.test(trimmed)) return value
+  const number = Number(trimmed)
+  if (/^[+-]?\d+$/.test(trimmed) && !Number.isSafeInteger(number)) return value
+  return number
+}

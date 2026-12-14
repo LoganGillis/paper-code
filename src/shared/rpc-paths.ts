@@ -31,6 +31,7 @@ export const RPC_PATHS = [
   'pages.get',
   'pages.create',
   'pages.duplicate',
+  'pages.convert',
   'pages.update',
   'pages.delete',
   'pages.restore',

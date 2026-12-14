@@ -186,6 +186,8 @@ export type AppApi = {
       content?: string
     }) => Promise<Page>
     duplicate: (input: { id: string }) => Promise<Page>
+    /** Makes a copy of the page as another type, next to it. */
+    convert: (input: { id: string; to: PageType }) => Promise<Page>
     update: (input: {
       id: string
       title?: string

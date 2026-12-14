@@ -5,6 +5,11 @@
 @import '@fontsource/jetbrains-mono/400.css';
 @import '@fontsource/jetbrains-mono/500.css';
 @import '@fontsource/jetbrains-mono/700.css';
+@import './blocks.css';
+@import './tools.css';
+@import './panels.css';
+@import './tree.css';
+@import './guide.css';
 
 @custom-variant dark (&:is(.dark *));
 

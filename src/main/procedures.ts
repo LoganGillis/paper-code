@@ -1,6 +1,7 @@
 import { basename } from 'node:path'
 import { app, BrowserWindow, dialog, type OpenDialogOptions } from 'electron'
 import { z } from 'zod'
+import { transform } from 'sucrase'
 import { is } from '@electron-toolkit/utils'
 import { getDatabasePath, getPrisma, withTransaction, type Tx } from './db'
 import { didSeedThisLaunch } from './seed'
@@ -33,6 +34,7 @@ import type {
 } from '../shared/api'
 import { buildGuideDataPages, isGuideDataPageId, isGuidePageId } from '../shared/guide-data'
 import { PAGE_TYPE_IDS, PAGE_TYPES } from '../shared/page-types'
+import { convertPageContent } from '../shared/page-convert'
 import {
   assertEditable,
   assertFolderInSpace,
@@ -780,6 +782,35 @@ export const procedures: AppApi = {
           content: page.content,
           description: page.description,
           icon: page.icon,
+          iconColor: page.iconColor,
+          sortOrder: page.sortOrder,
+          spaceId: page.spaceId,
+          folderId: page.folderId
+        }
+      })
+      return serializePage(copy)
+    },
+    convert: async (input) => {
+      const data = z.object({ id: z.string().min(1), to: z.enum(pageTypes) }).parse(input)
+      const page = await getPrisma().page.findUniqueOrThrow({ where: { id: data.id } })
+      if (page.deletedAt) throw new Error('Restore this page before converting it.')
+      const from = serializePage(page).type
+      let content = convertPageContent(from, data.to, page.content)
+      if (from === 'typescript' && data.to === 'javascript') {
+        content = transform(page.content, {
+          transforms: ['typescript'],
+          disableESTransforms: true,
+          keepUnusedImports: true
+        }).code
+      }
+      // A different title: a script that imports the original by name must keep finding one page.
+      const copy = await getPrisma().page.create({
+        data: {
+          title: copyName(page.title).slice(0, 120),
+          type: data.to,
+          content,
+          description: page.description,
+          icon: defaultIconForPage(data.to),
           iconColor: page.iconColor,
           sortOrder: page.sortOrder,
           spaceId: page.spaceId,

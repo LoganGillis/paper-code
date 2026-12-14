@@ -48,6 +48,7 @@ export const api: AppApi = {
     restore: (input) => invoke('pages.restore', input),
     purge: (input) => invoke('pages.purge', input),
     duplicate: (input) => invoke('pages.duplicate', input),
+    convert: (input) => invoke('pages.convert', input),
     move: (input) => invoke('pages.move', input),
     listVersions: (input) => invoke('pages.listVersions', input),
     restoreVersion: (input) => invoke('pages.restoreVersion', input),
