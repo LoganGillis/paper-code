@@ -6,10 +6,10 @@ import {
   type QuickJSWASMModule
 } from 'quickjs-emscripten'
 import { transform } from 'sucrase'
-import { requirePage } from '../../shared/helpers/csv'
+import { pageLoadOptions, requirePage } from '../../shared/helpers/csv'
 import { secretRedactor } from '../../shared/redact'
 import { LogSink, limitOutcome } from '../../shared/run-limits'
-import type { Page, PageType, RunResult } from '../../shared/api'
+import type { Page, RunResult } from '../../shared/api'
 import {
   BRIDGE_GLOBAL,
   HOOKS_GLOBAL,
@@ -32,8 +32,6 @@ const STACK_LIMIT_BYTES = 2 * 1024 * 1024
 const MAX_TIMERS = 10_000
 /** Longest message the sandbox may send; the prelude stays well under it. */
 const MAX_CALL_CHARS = 8 * 1024 * 1024
-
-const MODULE_TYPES: readonly PageType[] = ['javascript', 'typescript', 'csv', 'json']
 
 let engine: Promise<QuickJSWASMModule> | undefined
 
@@ -221,16 +219,7 @@ export async function runInSandbox(
     const load = (call: Extract<BridgeCall, { op: 'page' }>): LoadedPage => {
       const from = pageFor(String(call.from))
       const spec = String(call.spec)
-      const options =
-        call.kind === 'csv'
-          ? { types: ['csv'] as PageType[], label: 'CSV', missing: `Cannot find CSV "${spec}"` }
-          : call.kind === 'json'
-            ? {
-                types: ['json'] as PageType[],
-                label: 'JSON',
-                missing: `Cannot find JSON "${spec}"`
-              }
-            : { types: MODULE_TYPES, label: 'importable', missing: `Cannot find module "${spec}"` }
+      const options = pageLoadOptions(call.kind, spec)
       const page = requirePage(spec, from, context.pages, spaces, { ...options, folders })
       let content = page.content
       if (page.type === 'javascript' || page.type === 'typescript') {
