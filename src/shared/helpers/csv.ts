@@ -117,14 +117,44 @@ export class AmbiguousPageError extends Error {
   }
 }
 
-function candidates(
-  spec: string,
+/**
+ * Ways to read a spec, most literal first. A title may contain `/`, so when the usual split finds
+ * nothing, the title is allowed to swallow trailing segments (`Space//Q1/Q2 sales`,
+ * `Space/Folder/Q1/Q2 sales`), and finally the whole spec is tried as a bare title.
+ */
+function readings(spec: string): ImportSpec[] {
+  const first = splitImportSpec(spec)
+  if (first.spaceName === null) return [first]
+  const cleaned = spec.trim().replace(/^\.\//, '')
+  const parts = cleaned.split('/')
+  const list = [first]
+  for (let start = parts.length - 2; start >= 1; start -= 1) {
+    if (!parts[start].trim() || !parts[parts.length - 1].trim()) continue
+    list.push({
+      spaceName: parts[0].trim(),
+      folderPath:
+        start === 1
+          ? null
+          : parts
+              .slice(1, start)
+              .map((part) => part.trim())
+              .filter(Boolean),
+      title: parts.slice(start).join('/').trim()
+    })
+  }
+  list.push({ spaceName: null, folderPath: null, title: cleaned })
+  return list
+}
+
+function matches(
+  parsed: ImportSpec,
   from: Page,
   pages: Page[],
   spaces: SpaceRef[],
-  folders: FolderRef[]
+  folders: FolderRef[],
+  types: readonly PageType[] | undefined
 ): Page[] {
-  const { spaceName, folderPath, title } = splitImportSpec(spec)
+  const { spaceName, folderPath, title } = parsed
   const spaceId = spaceName
     ? (spaces.find((space) => space.name === spaceName)?.id ?? null)
     : from.spaceId
@@ -136,6 +166,7 @@ function candidates(
       page.spaceId === spaceId &&
       !page.archived &&
       page.id !== from.id &&
+      (!types || types.includes(page.type)) &&
       (folderPath === null || sameFolderPath(folderChain(page.folderId, folderMap), folderPath))
   )
   const exact = pool.filter((page) => exactTitle(page, title))
@@ -152,13 +183,29 @@ function candidates(
   return found
 }
 
+/** The pages the first matching reading of a spec finds, and that reading. */
+function candidates(
+  spec: string,
+  from: Page,
+  pages: Page[],
+  spaces: SpaceRef[],
+  folders: FolderRef[],
+  types?: readonly PageType[]
+): { parsed: ImportSpec; found: Page[] } {
+  const all = readings(spec)
+  for (const parsed of all) {
+    const found = matches(parsed, from, pages, spaces, folders, types)
+    if (found.length > 0) return { parsed, found }
+  }
+  return { parsed: all[0], found: [] }
+}
+
 /**
  * For a bare title (no space or folder in the spec), the one match in the script's own folder,
  * if there is exactly one. This keeps older scripts that relied on "nearest page wins" working.
  */
-function sameFolderMatch(spec: string, from: Page, found: Page[]): Page | null {
-  const { spaceName, folderPath } = splitImportSpec(spec)
-  if (spaceName !== null || folderPath !== null) return null
+function sameFolderMatch(parsed: ImportSpec, from: Page, found: Page[]): Page | null {
+  if (parsed.spaceName !== null || parsed.folderPath !== null) return null
   const near = found.filter((page) => page.folderId === from.folderId)
   return near.length === 1 ? near[0] : null
 }
@@ -176,11 +223,9 @@ export function resolvePage(
   options: ResolveOptions = {}
 ): Page | null {
   const folders = options.folders ?? []
-  const found = candidates(spec, from, pages, spaces, folders).filter(
-    (page) => !options.types || options.types.includes(page.type)
-  )
+  const { parsed, found } = candidates(spec, from, pages, spaces, folders, options.types)
   if (found.length > 1) {
-    const near = sameFolderMatch(spec, from, found)
+    const near = sameFolderMatch(parsed, from, found)
     if (near) return near
     // Add the extension when the matches differ in type, so every suggestion resolves.
     const mixed = new Set(found.map((page) => page.type)).size > 1
@@ -210,7 +255,7 @@ export function requirePage(
 ): Page {
   const found = resolvePage(spec, from, pages, spaces, options)
   if (found) return found
-  const other = candidates(spec, from, pages, spaces, options.folders ?? [])[0]
+  const other = candidates(spec, from, pages, spaces, options.folders ?? []).found[0]
   if (other) {
     throw new Error(`"${spec}" is a ${PAGE_TYPES[other.type].label} page, not ${options.label}`)
   }
