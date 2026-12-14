@@ -144,6 +144,46 @@ describe('resolvePage', () => {
     ).toThrow('Cannot find JSON "Nope"')
   })
 
+  it('resolves a title that contains a slash', () => {
+    const root = makePage({ id: 'slash', title: 'Q1/Q2 sales', spaceId: 'ws' })
+    const options = { types: ['csv'] as const, folders }
+    const all = [here, root]
+    expect(resolvePage('Q1/Q2 sales', here, all, spaces, options)?.id).toBe('slash')
+    expect(resolvePage('Workshop//Q1/Q2 sales', here, all, spaces, options)?.id).toBe('slash')
+    expect(resolvePage('Workshop/Q1/Q2 sales', here, all, spaces, options)?.id).toBe('slash')
+    expect(resolvePage('Workshop/Reports/Q1/Q2 sales', here, all, spaces, options)).toBeNull()
+    expect(resolvePage('Workshop//Data', here, [here, csv], spaces, options)?.id).toBe('csv')
+    const nested = { ...csv, id: 'nested', folderId: 'reports' }
+    expect(resolvePage('Workshop//Data', here, [here, nested], spaces, options)).toBeNull()
+  })
+
+  it('suggests paths for slash titles that each resolve to one page', () => {
+    const root = makePage({ id: 'root-ab', title: 'A/B', spaceId: 'ws' })
+    const deep = makePage({ id: 'deep-ab', title: 'A/B', spaceId: 'ws', folderId: 'q1' })
+    const all = [here, root, deep]
+    const options = { types: ['csv'] as const, folders, label: 'CSV' }
+    let caught: unknown
+    try {
+      resolvePage('Workshop/A/B', here, all, spaces, options)
+    } catch (error) {
+      caught = error
+    }
+    const { matches } = caught as AmbiguousPageError
+    expect(matches).toEqual(['Workshop//A/B', 'Workshop/Reports/Q1/A/B'])
+    expect(matches.map((spec) => resolvePage(spec, here, all, spaces, options)?.id)).toEqual([
+      'root-ab',
+      'deep-ab'
+    ])
+  })
+
+  it('matches the wanted type before preferring an exact title', () => {
+    const report = makePage({ id: 'json', title: 'report', spaceId: 'ws', type: 'json' })
+    const reportCsv = makePage({ id: 'report-csv', title: 'report.csv', spaceId: 'ws' })
+    const all = [here, report, reportCsv]
+    expect(resolvePage('report', here, all, spaces, { types: ['csv'] })?.id).toBe('report-csv')
+    expect(resolvePage('report', here, all, spaces, { types: ['json'] })?.id).toBe('json')
+  })
+
   it('prefers the Guide sample tables when running from the Guide', () => {
     const guide = makePage({ id: 'paper:guide', title: 'Guide', spaceId: 'ws', type: 'markdown' })
     const sample = makePage({ id: 'paper:guide:orders', title: 'orders', spaceId: 'ws' })
