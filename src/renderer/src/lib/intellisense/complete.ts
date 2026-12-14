@@ -505,7 +505,10 @@ function roleItems(
       const columns = receiverColumns(target)
       if (!columns) return null
       const used = role === 'columns' ? usedStrings(analysis, target.args, node) : new Set<string>()
-      return { items: columnItems(columns, used) }
+      if (!NUMERIC_METHODS.has(target.name)) return { items: columnItems(columns, used) }
+      const numbers = columns.filter((column) => column.kind === 'number')
+      const rest = columns.filter((column) => column.kind !== 'number')
+      return { items: columnItems([...numbers, ...rest], used) }
     }
     case 'value': {
       const columns = receiverColumns(target)
@@ -651,6 +654,9 @@ function stringSite(analysis: Analysis, node: Node, typed: string): StringResult
   const values = comparedValues(analysis, node)
   return values.length > 0 ? { items: values } : null
 }
+
+/** Methods that add up a column: its number columns are the likely answer. */
+const NUMERIC_METHODS = new Set(['sum', 'mean', 'avg', 'median', 'min', 'max'])
 
 const KEYED_BY_COLUMN = new Set<ArgRole>(['column', 'agg', 'assign'])
 
@@ -940,7 +946,7 @@ export function completionsAt(
     const typing =
       node === group || node.name === '{' || node.name === ',' ? '' : analysis.text(node)
     const items = importGroupItems(analysis, group, typing)
-    return items ? { from: pos - typing.length, items, filter: WORD } : null
+    return items ? { from: pos - typing.length, items, filter: WORD, only: true } : null
   }
 
   // `const { | } = row`
@@ -956,7 +962,7 @@ export function completionsAt(
     if (node.name === '}' || node.name === ':') return null
     const typing = node.name === 'PropertyName' ? analysis.text(node) : ''
     const items = patternKeyItems(analysis, pattern, typing)
-    return items ? { from: pos - typing.length, items, filter: WORD } : null
+    return items ? { from: pos - typing.length, items, filter: WORD, only: true } : null
   }
 
   // `orders.rename({ | })`
@@ -971,7 +977,7 @@ export function completionsAt(
   if (object?.name === 'ObjectExpression' && node.name !== '}' && node.name !== ':') {
     const typing = node.name === 'PropertyDefinition' ? analysis.text(node) : ''
     const items = objectKeyItems(analysis, object, typing)
-    if (items) return { from: pos - typing.length, items, filter: WORD }
+    if (items) return { from: pos - typing.length, items, filter: WORD, only: true }
     if (node.name === 'PropertyDefinition') return null
   }
   if (node.name === 'PropertyDefinition' || node.name === 'PropertyName') return null

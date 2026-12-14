@@ -47,30 +47,6 @@ export type HelperDoc = {
   returns?: HelperReturn
 }
 
-export const DATE_ROOTS = [
-  '$today',
-  '$yesterday',
-  '$tomorrow',
-  '$now',
-  '$startOfWeek',
-  '$endOfWeek',
-  '$startOfMonth',
-  '$endOfMonth',
-  '$startOfYear',
-  '$endOfYear',
-  '$monday',
-  '$tuesday',
-  '$wednesday',
-  '$thursday',
-  '$friday',
-  '$saturday',
-  '$sunday',
-  '$date',
-  '$time',
-  '$datetime',
-  '$Date'
-] as const
-
 export const DATE_GLOBALS: HelperDoc[] = [
   {
     label: '$today',
@@ -710,8 +686,6 @@ export const DATE_MEMBERS: HelperDoc[] = [
   }
 ]
 
-export const SECRET_ROOTS = ['$secret', '$secrets'] as const
-
 export const SECRET_GLOBALS: HelperDoc[] = [
   {
     label: '$secret',
@@ -744,8 +718,6 @@ export const JSON_GLOBALS: HelperDoc[] = [
     returns: 'json'
   }
 ]
-
-export const TABLE_ROOTS = ['$csv', '$Table'] as const
 
 export const CSV_GLOBALS: HelperDoc[] = [
   {

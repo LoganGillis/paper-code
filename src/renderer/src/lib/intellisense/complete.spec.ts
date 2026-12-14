@@ -250,7 +250,7 @@ describe('string arguments', () => {
       `rename({ "¶": 'x' })`,
       `where({ "¶": 1 })`
     ]) {
-      expect(labels(`${IMPORT}orders.${call}`), call).toEqual(ORDERS)
+      expect([...labels(`${IMPORT}orders.${call}`)].sort(), call).toEqual([...ORDERS].sort())
     }
   })
 
@@ -292,6 +292,11 @@ describe('string arguments', () => {
       'free',
       'team'
     ])
+  })
+
+  it('puts number columns first for a method that adds them up', () => {
+    expect(labels(`${IMPORT}orders.sum("¶")`).slice(0, 2)).toEqual(['order_id', 'qty'])
+    expect(labels(`${IMPORT}orders.sort("¶")`)[1]).toBe('date')
   })
 
   it('offers quoted values for an empty value argument, when asked', () => {

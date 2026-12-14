@@ -89,9 +89,10 @@ export function problemsIn(analysis: Analysis): Problem[] {
     const text = analysis.text(node)
     if (text.length < 2 || !text.endsWith(text[0])) return
     const value = stringValue(text)
+    // An empty string is one that is about to be filled in.
+    if (!value) return
     const mode = specMode(analysis, node)
     if (mode) {
-      if (!value) return
       const found = analysis.env.resolve(value, mode, analysis.pageId)
       if (found.status === 'missing' || found.status === 'ambiguous') {
         add({ from: node.from, to: node.to, message: found.message })
