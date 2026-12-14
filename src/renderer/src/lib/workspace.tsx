@@ -12,7 +12,7 @@ import type {
 import { lockedMessage } from '@shared/locks'
 import { api } from '@/lib/rpc'
 import { DESK_PAGE_ID, buildDeskPage, isDeskPageId } from '@/lib/desk'
-import { GUIDE_PAGE_ID, buildGuidePage, isGuidePageId } from '@/lib/guide'
+import { GUIDE_PAGE_ID, buildGuidePage, isGuidePageId, isKnownGuidePage } from '@/lib/guide'
 import { buildGuideDataPages, isGuideDataPageId } from '@shared/guide-data'
 import { jsonFileContent, resolveJsonPaste } from '@/lib/json-actions'
 import { useJsonPreview } from '@/lib/json-preview'
@@ -555,12 +555,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
             ? nextSpaceId
             : hostSpace()
         if (!host) return
-        const nextTabs = placeTab(GUIDE_PAGE_ID, host, newTab)
-        const guide = buildGuidePage(host)
+        const guide = buildGuidePage(host, id)
+        const nextTabs = placeTab(id, host, newTab)
         storePage(guide)
         rememberGuideData(host)
         showPage(guide)
-        window.localStorage.setItem(PAGE_KEY, GUIDE_PAGE_ID)
+        if (besideRef.current?.pageId === id) commitBeside(null)
+        window.localStorage.setItem(PAGE_KEY, id)
         commitTabs(nextTabs)
         return
       }
@@ -571,6 +572,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       const block = parseBlockPageId(id)
       if (block) {
         let parent = pagesByIdRef.current[block.pageId]
+        if (!parent && isGuidePageId(block.pageId)) {
+          const host = hostSpace()
+          parent = buildGuidePage(host, block.pageId)
+          storePage(parent)
+          rememberGuideData(host)
+        }
         if (!parent) {
           await writes.current.get(block.pageId)
           parent = await api.pages.get({ id: block.pageId })
@@ -636,10 +643,17 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
     [openPage]
   )
 
+  /** Home from a Guide page; else the Guide tab already open; else the home in a new tab. */
   const openGuide = useCallback(() => {
     const host = hostSpace()
     if (!host) return
-    void selectPage(GUIDE_PAGE_ID, host, { newTab: true })
+    const active = pageRef.current
+    if (active && isGuidePageId(active.id)) {
+      void selectPage(GUIDE_PAGE_ID, active.spaceId)
+      return
+    }
+    const open = tabsRef.current.find((tab) => isGuidePageId(tab.pageId))
+    void selectPage(open?.pageId ?? GUIDE_PAGE_ID, open?.spaceId ?? host, { newTab: !open })
   }, [hostSpace, selectPage])
 
   const openRunBlock = useCallback(
@@ -804,8 +818,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         // Tabs of trashed or missing pages would open a blank or editable trashed page.
         const usable = (tab: TabRef): boolean => {
           if (isDeskPageId(tab.pageId)) return false
-          if (isGuidePageId(tab.pageId)) return true
           const pageId = parseBlockPageId(tab.pageId)?.pageId ?? tab.pageId
+          if (isGuidePageId(pageId)) return isKnownGuidePage(pageId)
           if (isGuideDataPageId(pageId)) return known(tab.spaceId)
           const state = pageState(nextTrees, pageId)
           return state === 'live' || state === 'archived'
@@ -848,15 +862,19 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
           !isDeskPageId(mainId) &&
           storedBeside.pageId !== mainId &&
           !isDeskPageId(storedBeside.pageId) &&
-          !isGuidePageId(storedBeside.pageId) &&
           !isBlockPageId(storedBeside.pageId) &&
           known(storedBeside.spaceId) &&
-          pageState(nextTrees, storedBeside.pageId) === 'live'
-        const loaded = besideOk
-          ? await api.pages.get({ id: storedBeside.pageId }).catch(() => null)
-          : null
+          (isGuidePageId(storedBeside.pageId)
+            ? isKnownGuidePage(storedBeside.pageId)
+            : pageState(nextTrees, storedBeside.pageId) === 'live')
+        const loaded = !besideOk
+          ? null
+          : isGuidePageId(storedBeside.pageId)
+            ? buildGuidePage(storedBeside.spaceId, storedBeside.pageId)
+            : await api.pages.get({ id: storedBeside.pageId }).catch(() => null)
         if (storedBeside && loaded && !loaded.archived && !loaded.deletedAt) {
           storePage(loaded)
+          if (isGuidePageId(loaded.id)) rememberGuideData(loaded.spaceId)
           commitBeside(storedBeside)
           if (tabsRef.current.some((tab) => tab.pageId === storedBeside.pageId)) {
             commitTabs(
@@ -883,6 +901,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
     openDesk,
     openPage,
     refreshSpaces,
+    rememberGuideData,
     storePage
   ])
 
@@ -1614,11 +1633,16 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
 
   const openBeside = useCallback(
     async (id: string, nextSpaceId: string) => {
-      if (isDeskPageId(id) || isGuidePageId(id) || isBlockPageId(id)) return
+      if (isDeskPageId(id) || isBlockPageId(id)) return
       const main = pageRef.current
       // A block page and its own page side by side would both write the same document.
       if (main?.id === id || parseBlockPageId(main?.id ?? '')?.pageId === id) return
-      if (!pagesByIdRef.current[id]) {
+      if (isGuidePageId(id)) {
+        if (!isKnownGuidePage(id)) return
+        const guide = buildGuidePage(nextSpaceId || hostSpace(), id)
+        storePage(guide)
+        rememberGuideData(guide.spaceId)
+      } else if (!pagesByIdRef.current[id]) {
         try {
           storePage(await api.pages.get({ id }))
         } catch (cause) {
@@ -1637,7 +1661,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         )
       }
     },
-    [commitBeside, commitTabs, storePage]
+    [commitBeside, commitTabs, hostSpace, rememberGuideData, storePage]
   )
 
   const closeBeside = useCallback(() => commitBeside(null), [commitBeside])

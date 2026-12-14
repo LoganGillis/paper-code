@@ -28,7 +28,7 @@ async function saved(pageId: string): Promise<boolean> {
 /** The text a page holds right now, typed edits included. Null when it could not be read. */
 export async function currentContent(page: ToolPage): Promise<string | null> {
   const virtual = virtualKind(page.id)
-  if (virtual === 'guide') return buildGuidePage(page.spaceId).content
+  if (virtual === 'guide') return buildGuidePage(page.spaceId, page.id).content
   if (virtual === 'guide-data') {
     return buildGuideDataPages(page.spaceId).find((item) => item.id === page.id)?.content ?? null
   }

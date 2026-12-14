@@ -21,7 +21,8 @@ export function blockPageId(pageId: string, blockId: string): string {
 export function parseBlockPageId(id: string): { pageId: string; blockId: string } | null {
   if (!isBlockPageId(id)) return null
   const rest = id.slice(BLOCK_PAGE_PREFIX.length)
-  const slash = rest.indexOf('/')
+  // Guide page ids hold slashes; block ids never do.
+  const slash = rest.lastIndexOf('/')
   if (slash <= 0) return null
   const pageId = rest.slice(0, slash)
   const blockId = rest.slice(slash + 1)

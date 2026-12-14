@@ -1,6 +1,7 @@
 import type { FolderNode, PageSummary, PageType, SpaceTree } from '@shared/api'
 import { buildGuideDataPages, isGuideDataPageId } from '@shared/guide-data'
 import { displayTitle } from '@shared/titles'
+import { guidePageSummary } from '@/lib/guide/nav'
 
 /** Longest page title main accepts. */
 export const PAGE_TITLE_MAX = 120
@@ -161,8 +162,10 @@ export function patchTreePage(
 export function findPageHit(trees: Record<string, SpaceTree>, pageId: string): PageHit | undefined {
   const hit = collectPages(trees).find((item) => item.page.id === pageId)
   if (hit) return hit
-  if (!isGuideDataPageId(pageId)) return undefined
   const host = Object.values(trees)[0]?.space
+  const guide = guidePageSummary(pageId)
+  if (guide) return { page: guide, spaceId: host?.id ?? '', spaceName: 'Guide' }
+  if (!isGuideDataPageId(pageId)) return undefined
   const page = buildGuideDataPages(host?.id ?? '').find((item) => item.id === pageId)
   if (!page) return undefined
   return { page, spaceId: page.spaceId, spaceName: 'Guide' }

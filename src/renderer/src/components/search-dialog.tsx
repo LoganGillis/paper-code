@@ -32,6 +32,7 @@ import {
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { isDeskPageId } from '@/lib/desk'
 import { NamedIcon } from '@/lib/lucide-icons'
+import { GUIDE_ENTRIES, guideLongTitle } from '@/lib/guide/nav'
 import { newMenuEntries } from '@/lib/new-menu'
 import { errorText, showError } from '@/lib/notify'
 import {
@@ -357,11 +358,29 @@ export function SearchDialog({
     trees
   ])
 
+  // Guide pages are offered only once something is typed, so they never crowd the empty list.
+  const guideCommands = useMemo<PaletteItem[]>(
+    () =>
+      host
+        ? GUIDE_ENTRIES.slice(1).map((entry) => ({
+            id: `guide:${entry.path}`,
+            label: `Guide: ${guideLongTitle(entry.id)}`,
+            group: 'Help' as const,
+            keywords: 'guide help docs',
+            icon: <NamedIcon name={entry.icon} className="size-3.5 text-muted-foreground" />,
+            run: later(() => selectPage(entry.id, host))
+          }))
+        : [],
+    // `later` only closes over stable callbacks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [host, selectPage]
+  )
+
   const { commandsOnly, text } = parsePaletteQuery(query)
   // With no query the page already open is left out, so Enter goes back to the one before.
   const pool = text ? hits : hits.filter((hit) => hit.page.id !== page?.id)
   const pages = commandsOnly ? [] : rankPages(pool, text, recent, text ? 30 : 8)
-  const matchedCommands = rankCommands(commands, text)
+  const matchedCommands = rankCommands(text ? [...commands, ...guideCommands] : commands, text)
   const shownCommands = commandsOnly || text ? matchedCommands.slice(0, 40) : matchedCommands
   const shownFolders =
     commandsOnly || !text

@@ -23,6 +23,7 @@ import { JsonPane } from '@/components/json-pane'
 import { IconBadge, IconPicker } from '@/components/icon-picker'
 import { MarkdownEditor } from '@/components/markdown-editor'
 import { DeskBlotter } from '@/components/desk-blotter'
+import { GuidePane } from '@/components/guide-pane'
 import { isDeskPageId } from '@/lib/desk'
 import { isGuidePageId } from '@/lib/guide'
 import { blockText, findRunBlock, parseBlockPageId } from '@/lib/run-block'
@@ -604,6 +605,8 @@ export function PageView(): React.JSX.Element {
             <ErrorBoundary label="This page">
               {isDeskPageId(tab.pageId) ? (
                 <DeskBlotter active={active && paneFocus === 'main'} />
+              ) : tabPage && isGuidePageId(tabPage.id) ? (
+                <GuidePane page={tabPage} active={active && paneFocus === 'main'} />
               ) : tabPage ? (
                 <PagePane page={tabPage} active={active && paneFocus === 'main'} />
               ) : null}
@@ -658,7 +661,11 @@ export function PageView(): React.JSX.Element {
         </Button>
         {/* Keyed by page: undo, run output, and views belong to one page. */}
         <ErrorBoundary key={besidePage.id} label="This page">
-          <PagePane page={besidePage} active={paneFocus === 'beside'} />
+          {isGuidePageId(besidePage.id) ? (
+            <GuidePane page={besidePage} active={paneFocus === 'beside'} place="beside" />
+          ) : (
+            <PagePane page={besidePage} active={paneFocus === 'beside'} />
+          )}
         </ErrorBoundary>
       </div>
     </div>

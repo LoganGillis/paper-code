@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { isDeskPageId } from '@/lib/desk'
 import { isGuidePageId } from '@/lib/guide'
+import { guidePageSummary } from '@/lib/guide/nav'
 import { modalOpen } from '@/lib/modal'
 import { isMac } from '@/lib/platform'
 import { cn } from '@/lib/utils'
@@ -311,7 +312,7 @@ function TabMenu({
   if (disabled) return <>{children}</>
   const pinnedTab = pinnedTabIds.includes(pageId)
   const closing = (kind: TabCloseKind): string[] => tabsToClose(tabs, pageId, kind, pinnedTabIds)
-  const canBeside = !current && !beside && virtualKind(pageId) === null
+  const canBeside = !current && !beside && [null, 'guide'].includes(virtualKind(pageId))
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
@@ -399,20 +400,7 @@ function resolveSummary(
     (cached
       ? cached
       : isGuidePageId(pageId)
-        ? {
-            id: pageId,
-            title: 'Guide',
-            type: 'markdown',
-            folderId: null,
-            sortOrder: 0,
-            archived: false,
-            deletedAt: null,
-            locked: true,
-            spellcheck: false,
-            icon: 'BookOpen',
-            iconColor: 'slate',
-            updatedAt: ''
-          }
+        ? guidePageSummary(pageId)
         : isDeskPageId(pageId)
           ? {
               id: pageId,
