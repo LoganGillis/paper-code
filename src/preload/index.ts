@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webFrame } from 'electron'
 import {
   RPC_CHANNEL,
   type OutputSnapshot,
@@ -7,7 +7,26 @@ import {
   type UpdateStatus
 } from '../shared/api'
 
+const flushers = new Set<() => Promise<void>>()
+
+// Main asks before a window closes or the app quits; it waits for `done` (or gives up).
+ipcRenderer.on('paper:flush-saves', () => {
+  void Promise.allSettled([...flushers].map((flush) => flush())).then(() => {
+    ipcRenderer.send('paper:flush-saves-done')
+  })
+})
+
 const api = {
+  onFlushSaves: (callback: () => Promise<void>): (() => void) => {
+    flushers.add(callback)
+    return () => {
+      flushers.delete(callback)
+    }
+  },
+  spelling: {
+    isMisspelled: (word: string): boolean => webFrame.isWordMisspelled(word),
+    suggestions: (word: string): string[] => webFrame.getWordSuggestions(word)
+  },
   invoke: (path: string, input?: unknown): Promise<RpcResult> => {
     const request: RpcRequest = { path, input }
     return ipcRenderer.invoke(RPC_CHANNEL, request)
