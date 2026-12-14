@@ -144,6 +144,8 @@ type WorkspaceContextValue = {
     options?: SelectPageOptions
   ) => Promise<Page | null>
   importCsv: (spaceId: string, options?: SelectPageOptions) => Promise<void>
+  /** Reloads a space's sidebar tree, e.g. after a page was made outside these actions. */
+  refreshTree: (spaceId: string) => Promise<SpaceTree | null>
   pasteJsonFromClipboard: (spaceId: string, options?: SelectPageOptions) => Promise<void>
   duplicateSpace: (id: string) => Promise<void>
   duplicateFolder: (id: string) => Promise<void>
@@ -1438,6 +1440,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       createSpace,
       createFolder,
       createPage,
+      refreshTree,
       importCsv,
       pasteJsonFromClipboard,
       duplicateSpace,
@@ -1468,6 +1471,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       closeTab,
       createFolder,
       createPage,
+      refreshTree,
       createSpace,
       deleteFolder,
       deletePage,
