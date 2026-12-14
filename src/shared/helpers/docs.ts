@@ -5,6 +5,11 @@ export type HelperReturn =
   | 'table'
   | 'grouped'
   | 'rows'
+  | 'row'
+  | 'list'
+  | 'tables'
+  | 'object'
+  | 'dates'
   | 'strings'
   | 'shape'
   | 'cell'
@@ -26,6 +31,7 @@ export type ArgRole =
   | 'on'
   | 'assign'
   | 'agg'
+  | 'how'
   | 'table'
   | 'unit'
   | 'format'
@@ -683,6 +689,111 @@ export const DATE_MEMBERS: HelperDoc[] = [
     detail: 'boolean',
     info: 'True for Monday through Friday.',
     returns: 'boolean'
+  },
+  {
+    label: 'quarter',
+    kind: 'property',
+    detail: 'number',
+    info: 'The quarter, 1 to 4.',
+    returns: 'number'
+  },
+  {
+    label: 'isoWeek',
+    kind: 'property',
+    detail: 'number',
+    info: 'The ISO week number, 1 to 53. Week 1 holds the year’s first Thursday.',
+    returns: 'number'
+  },
+  {
+    label: 'isoWeekYear',
+    kind: 'property',
+    detail: 'number',
+    info: 'The year the ISO week belongs to; differs from year around New Year.',
+    returns: 'number'
+  },
+  {
+    label: 'dayOfYear',
+    kind: 'property',
+    detail: 'number',
+    info: '1 for January 1.',
+    returns: 'number'
+  },
+  {
+    label: 'daysInMonth',
+    kind: 'property',
+    detail: 'number',
+    info: 'Days in this date’s month: 28 to 31.',
+    returns: 'number'
+  },
+  {
+    label: 'startOfQuarter',
+    kind: 'method',
+    detail: '() → $Date',
+    info: 'The first day of this quarter.',
+    snippet: 'startOfQuarter()',
+    returns: 'date'
+  },
+  {
+    label: 'endOfQuarter',
+    kind: 'method',
+    detail: '() → $Date',
+    info: 'The last day of this quarter.',
+    snippet: 'endOfQuarter()',
+    returns: 'date'
+  },
+  {
+    label: 'addBusinessDays',
+    kind: 'method',
+    detail: '(n) → $Date',
+    info: 'Move by weekdays, skipping Saturdays and Sundays. Negative goes back.',
+    snippet: 'addBusinessDays(${n})',
+    returns: 'date'
+  },
+  {
+    label: 'businessDiff',
+    kind: 'method',
+    detail: '(other) → number',
+    info: 'Weekdays from other to this: Monday to Friday of one week is 4.',
+    snippet: 'businessDiff(${other})',
+    returns: 'number'
+  },
+  {
+    label: 'relativeTo',
+    kind: 'method',
+    detail: '(other) → string',
+    info: 'How far this is from other, in words: "in 3 days", "2 hours ago", "yesterday".',
+    snippet: 'relativeTo(${other})',
+    returns: 'string'
+  },
+  {
+    label: 'fromNow',
+    kind: 'method',
+    detail: '() → string',
+    info: 'How far this is from now, in words: "in 3 days", "5 minutes ago".',
+    snippet: 'fromNow()',
+    returns: 'string'
+  }
+]
+
+/** Methods on `$date`. */
+export const DATE_STATICS: HelperDoc[] = [
+  {
+    label: 'parse',
+    kind: 'method',
+    detail: '(text, format?) → $Date',
+    info: 'Read text in a format: $date.parse("02/03/2026", "DD/MM/YYYY"). Same tokens as format. Without a format, ISO text.',
+    snippet: 'parse("${text}", "${format}")',
+    args: ['any', 'format'],
+    returns: 'date'
+  },
+  {
+    label: 'range',
+    kind: 'method',
+    detail: '(start, end, step=1, unit="day") → $Date[]',
+    info: 'Every date from start to end, both included: $date.range($startOfMonth, $endOfMonth).',
+    snippet: 'range(${start}, ${end})',
+    args: ['any', 'any', 'any', 'unit'],
+    returns: 'dates'
   }
 ]
 
@@ -719,6 +830,24 @@ export const JSON_GLOBALS: HelperDoc[] = [
   }
 ]
 
+/** Globals whose methods are listed after a dot: `$csv.save`, `$fmt.money`, `$Table.from`. */
+export function helperStatics(name: string): HelperDoc[] | null {
+  switch (name) {
+    case '$csv':
+      return CSV_STATICS
+    case '$json':
+      return JSON_STATICS
+    case '$date':
+      return DATE_STATICS
+    case '$fmt':
+      return FORMAT_MEMBERS
+    case '$Table':
+      return TABLE_STATICS
+    default:
+      return null
+  }
+}
+
 export const CSV_GLOBALS: HelperDoc[] = [
   {
     label: '$csv',
@@ -734,6 +863,291 @@ export const CSV_GLOBALS: HelperDoc[] = [
     kind: 'class',
     detail: 'class',
     info: 'Row objects with pandas-style helpers. Iterable and indexable (table[0]) but not an Array: use .rows or [...table] for .map and friends. import orders from "orders" returns a $Table.'
+  }
+]
+
+/** Methods on `$csv`. */
+export const CSV_STATICS: HelperDoc[] = [
+  {
+    label: 'save',
+    kind: 'method',
+    detail: '(name, data) → $Table',
+    info: 'Save a CSV page next to this script after the run: a $Table, a list of objects, table-shaped JSON, or CSV text. A page of the same name here is replaced (its old text is kept in history). Returns what was saved.',
+    snippet: 'save("${name}", ${data})',
+    returns: 'table'
+  },
+  {
+    label: 'parse',
+    kind: 'method',
+    detail: '(text) → $Table',
+    info: 'CSV text as a table, read like a CSV page.',
+    snippet: 'parse(${text})',
+    returns: 'table'
+  },
+  {
+    label: 'stringify',
+    kind: 'method',
+    detail: '(data) → string',
+    info: 'CSV text for a table, a list of objects, or table-shaped JSON.',
+    snippet: 'stringify(${data})',
+    returns: 'string'
+  }
+]
+
+/** Methods on `$json`. */
+export const JSON_STATICS: HelperDoc[] = [
+  {
+    label: 'save',
+    kind: 'method',
+    detail: '(name, value) → value',
+    info: 'Save a JSON page next to this script after the run. Tables are written as their rows. A page of the same name here is replaced (its old text is kept in history).',
+    snippet: 'save("${name}", ${value})',
+    returns: 'json'
+  },
+  {
+    label: 'parse',
+    kind: 'method',
+    detail: '(text) → value',
+    info: 'JSON text as a value. Forgiving: comments, trailing commas, and single quotes are fine. Errors give the line and column.',
+    snippet: 'parse(${text})',
+    returns: 'json'
+  },
+  {
+    label: 'stringify',
+    kind: 'method',
+    detail: '(value, indent=2) → string',
+    info: 'A value as JSON text. Tables become their rows, dates ISO text.',
+    snippet: 'stringify(${value})',
+    returns: 'string'
+  },
+  {
+    label: 'toTable',
+    kind: 'method',
+    detail: '(value) → $Table',
+    info: 'A parsed JSON value as a table: a list of objects, a list of lists, or an object holding a list.',
+    snippet: 'toTable(${value})',
+    returns: 'table'
+  },
+  {
+    label: 'get',
+    kind: 'method',
+    detail: '(value, path, fallback?) → value',
+    info: 'Read by path: get(config, "user.address.city") or "items[0].name". Missing steps give the fallback.',
+    snippet: 'get(${value}, "${path}")',
+    returns: 'json'
+  },
+  {
+    label: 'set',
+    kind: 'method',
+    detail: '(value, path, next) → value',
+    info: 'A copy with the value at a path set; missing steps are created.',
+    snippet: 'set(${value}, "${path}", ${next})',
+    returns: 'json'
+  },
+  {
+    label: 'pick',
+    kind: 'method',
+    detail: '(object, ...keys) → object',
+    info: 'A copy with only these keys.',
+    snippet: 'pick(${object}, "${key}")',
+    returns: 'object'
+  },
+  {
+    label: 'omit',
+    kind: 'method',
+    detail: '(object, ...keys) → object',
+    info: 'A copy without these keys.',
+    snippet: 'omit(${object}, "${key}")',
+    returns: 'object'
+  },
+  {
+    label: 'merge',
+    kind: 'method',
+    detail: '(...objects) → object',
+    info: 'Objects merged deeply, later ones winning. Lists are replaced, not merged.',
+    snippet: 'merge(${a}, ${b})',
+    returns: 'json'
+  },
+  {
+    label: 'clone',
+    kind: 'method',
+    detail: '(value) → value',
+    info: 'A deep copy of plain data.',
+    snippet: 'clone(${value})',
+    returns: 'json'
+  },
+  {
+    label: 'equal',
+    kind: 'method',
+    detail: '(a, b) → boolean',
+    info: 'True when two values hold the same data; key order does not matter.',
+    snippet: 'equal(${a}, ${b})',
+    returns: 'boolean'
+  },
+  {
+    label: 'diff',
+    kind: 'method',
+    detail: '(a, b) → change[]',
+    info: 'Every difference from a to b: { path, change, from, to }, change being added, removed, or changed.',
+    snippet: 'diff(${a}, ${b})',
+    returns: 'rows'
+  },
+  {
+    label: 'flatten',
+    kind: 'method',
+    detail: '(value) → object',
+    info: 'Nested objects and lists as one level of "a.b" and "a[0]" keys.',
+    snippet: 'flatten(${value})',
+    returns: 'object'
+  },
+  {
+    label: 'unflatten',
+    kind: 'method',
+    detail: '(object) → value',
+    info: 'The opposite of flatten: "a.b" keys become nested objects.',
+    snippet: 'unflatten(${object})',
+    returns: 'json'
+  },
+  {
+    label: 'sortKeys',
+    kind: 'method',
+    detail: '(value) → value',
+    info: 'A copy with every object’s keys in A to Z order, at every depth.',
+    snippet: 'sortKeys(${value})',
+    returns: 'json'
+  },
+  {
+    label: 'paths',
+    kind: 'method',
+    detail: '(value) → string[]',
+    info: 'The path of every leaf value, like "items[0].name".',
+    snippet: 'paths(${value})',
+    returns: 'strings'
+  }
+]
+
+export const FORMAT_GLOBALS: HelperDoc[] = [
+  {
+    label: '$fmt',
+    kind: 'constant',
+    detail: 'formatting',
+    info: 'Number and text formatting: $fmt.number(1234.5) → "1,234.5", $fmt.money, $fmt.percent, $fmt.bytes, $fmt.duration, $fmt.plural, and more.'
+  }
+]
+
+/** Methods on `$fmt`: formatting without Intl. */
+export const FORMAT_MEMBERS: HelperDoc[] = [
+  {
+    label: 'number',
+    kind: 'method',
+    detail: '(n, decimals?, separator=",") → string',
+    info: '1234567.891 → "1,234,567.89". With decimals, always that many.',
+    snippet: 'number(${n})',
+    returns: 'string'
+  },
+  {
+    label: 'money',
+    kind: 'method',
+    detail: '(n, symbol="$", decimals=2) → string',
+    info: '1234.5 → "$1,234.50"; money(-3, "€") → "-€3.00".',
+    snippet: 'money(${n})',
+    returns: 'string'
+  },
+  {
+    label: 'percent',
+    kind: 'method',
+    detail: '(n, decimals=0) → string',
+    info: '0.125 → "13%"; percent(0.125, 1) → "12.5%".',
+    snippet: 'percent(${n})',
+    returns: 'string'
+  },
+  {
+    label: 'compact',
+    kind: 'method',
+    detail: '(n, decimals=1) → string',
+    info: '1520 → "1.5K", 2300000 → "2.3M".',
+    snippet: 'compact(${n})',
+    returns: 'string'
+  },
+  {
+    label: 'bytes',
+    kind: 'method',
+    detail: '(n, decimals=1) → string',
+    info: '1536 → "1.5 KB" (1 KB is 1,024 bytes).',
+    snippet: 'bytes(${n})',
+    returns: 'string'
+  },
+  {
+    label: 'duration',
+    kind: 'method',
+    detail: '(ms) → string',
+    info: 'Milliseconds in words: "450ms", "3.2s", "1h 5m", "2d 3h".',
+    snippet: 'duration(${ms})',
+    returns: 'string'
+  },
+  {
+    label: 'round',
+    kind: 'method',
+    detail: '(n, decimals=0) → number',
+    info: 'Round half away from zero without float slips: round(1.005, 2) → 1.01.',
+    snippet: 'round(${n}, ${decimals})',
+    returns: 'number'
+  },
+  {
+    label: 'plural',
+    kind: 'method',
+    detail: '(count, word, plural?) → string',
+    info: 'plural(3, "order") → "3 orders"; plural(2, "person", "people") → "2 people".',
+    snippet: 'plural(${count}, "${word}")',
+    returns: 'string'
+  },
+  {
+    label: 'ordinal',
+    kind: 'method',
+    detail: '(n) → string',
+    info: '1 → "1st", 22 → "22nd", 113 → "113th".',
+    snippet: 'ordinal(${n})',
+    returns: 'string'
+  },
+  {
+    label: 'pad',
+    kind: 'method',
+    detail: '(value, width, fill=" ") → string',
+    info: 'Pad on the left: pad(7, 3, "0") → "007".',
+    snippet: 'pad(${value}, ${width}, "${fill}")',
+    returns: 'string'
+  },
+  {
+    label: 'truncate',
+    kind: 'method',
+    detail: '(text, length=40, end="…") → string',
+    info: 'Shorten text to length characters, ending in "…".',
+    snippet: 'truncate(${text}, ${length})',
+    returns: 'string'
+  },
+  {
+    label: 'list',
+    kind: 'method',
+    detail: '(items, word="and") → string',
+    info: '["a", "b", "c"] → "a, b and c".',
+    snippet: 'list(${items})',
+    returns: 'string'
+  },
+  {
+    label: 'slug',
+    kind: 'method',
+    detail: '(text) → string',
+    info: '"Hello, World!" → "hello-world", for names and keys.',
+    snippet: 'slug(${text})',
+    returns: 'string'
+  },
+  {
+    label: 'title',
+    kind: 'method',
+    detail: '(text) → string',
+    info: '"big red dog" → "Big Red Dog".',
+    snippet: 'title(${text})',
+    returns: 'string'
   }
 ]
 
@@ -975,6 +1389,408 @@ export const TABLE_MEMBERS: HelperDoc[] = [
     detail: 'number',
     info: 'Number of rows.',
     returns: 'number'
+  },
+  {
+    label: 'slice',
+    kind: 'method',
+    detail: '(start, end?) → $Table',
+    info: 'Rows from start up to (not including) end, like Array slice.',
+    snippet: 'slice(${start}, ${end})',
+    returns: 'table'
+  },
+  {
+    label: 'skip',
+    kind: 'method',
+    detail: '(n=1) → $Table',
+    info: 'Every row after the first n.',
+    snippet: 'skip(${n})',
+    returns: 'table'
+  },
+  {
+    label: 'first',
+    kind: 'method',
+    detail: '() → row',
+    info: 'The first row, or undefined for an empty table.',
+    snippet: 'first()',
+    returns: 'row'
+  },
+  {
+    label: 'last',
+    kind: 'method',
+    detail: '() → row',
+    info: 'The last row, or undefined for an empty table.',
+    snippet: 'last()',
+    returns: 'row'
+  },
+  {
+    label: 'find',
+    kind: 'method',
+    detail: '(col | match | test, value?) → row',
+    info: 'The first row that passes, like where: find("sku", "SKU-TEA"), find({ region: "East" }), or find(row => …). Undefined when none does.',
+    snippet: 'find("${col}", ${value})',
+    args: ['column', 'value'],
+    returns: 'row'
+  },
+  {
+    label: 'some',
+    kind: 'method',
+    detail: '(col | match | test, value?) → boolean',
+    info: 'True when any row passes: some("status", "refunded").',
+    snippet: 'some("${col}", ${value})',
+    args: ['column', 'value'],
+    returns: 'boolean'
+  },
+  {
+    label: 'every',
+    kind: 'method',
+    detail: '(col | match | test, value?) → boolean',
+    info: 'True when every row passes: every(row => row.qty > 0).',
+    snippet: 'every((row) => ${test})',
+    args: ['column', 'value'],
+    returns: 'boolean'
+  },
+  {
+    label: 'map',
+    kind: 'method',
+    detail: '(fn) → any[]',
+    info: 'One value per row: map(row => row.qty * 2). Returns a plain Array.',
+    snippet: 'map((row) => ${value})',
+    returns: 'list'
+  },
+  {
+    label: 'reduce',
+    kind: 'method',
+    detail: '(fn, start) → any',
+    info: 'Fold the rows into one value: reduce((total, row) => total + row.qty, 0).',
+    snippet: 'reduce((total, row) => ${total}, ${start})'
+  },
+  {
+    label: 'partition',
+    kind: 'method',
+    detail: '(col | match | test, value?) → [$Table, $Table]',
+    info: 'Split into [rows that pass, rows that do not]: const [paid, rest] = orders.partition("status", "paid").',
+    snippet: 'partition("${col}", ${value})',
+    args: ['column', 'value'],
+    returns: 'tables'
+  },
+  {
+    label: 'chunk',
+    kind: 'method',
+    detail: '(size) → $Table[]',
+    info: 'Tables of size rows each; the last may be shorter.',
+    snippet: 'chunk(${size})',
+    returns: 'tables'
+  },
+  {
+    label: 'top',
+    kind: 'method',
+    detail: '(col, n=5) → $Table',
+    info: 'The n rows with the largest values in a column.',
+    snippet: 'top("${col}", ${n})',
+    args: ['column'],
+    returns: 'table'
+  },
+  {
+    label: 'bottom',
+    kind: 'method',
+    detail: '(col, n=5) → $Table',
+    info: 'The n rows with the smallest values in a column.',
+    snippet: 'bottom("${col}", ${n})',
+    args: ['column'],
+    returns: 'table'
+  },
+  {
+    label: 'rank',
+    kind: 'method',
+    detail: '(col, dir="desc", into="rank") → $Table',
+    info: 'Add a rank column: 1 is the largest (or smallest with "asc"), ties share a rank. Rows keep their order.',
+    snippet: 'rank("${col}")',
+    args: ['column', 'direction', 'any'],
+    returns: 'table'
+  },
+  {
+    label: 'cumsum',
+    kind: 'method',
+    detail: '(col, into?) → $Table',
+    info: 'Add a running total of a column, named col_total unless you name it.',
+    snippet: 'cumsum("${col}")',
+    args: ['column', 'any'],
+    returns: 'table'
+  },
+  {
+    label: 'fillDown',
+    kind: 'method',
+    detail: '(...cols?) → $Table',
+    info: 'Fill blank cells with the last value above them, in these columns or all.',
+    snippet: 'fillDown("${col}")',
+    args: ['columns'],
+    returns: 'table'
+  },
+  {
+    label: 'pluck',
+    kind: 'method',
+    detail: '(col) → any[]',
+    info: 'One column’s cells as a plain Array.',
+    snippet: 'pluck("${col}")',
+    args: ['column'],
+    returns: 'list'
+  },
+  {
+    label: 'distinct',
+    kind: 'method',
+    detail: '(col) → any[]',
+    info: 'A column’s distinct values, blanks left out, in first-seen order.',
+    snippet: 'distinct("${col}")',
+    args: ['column'],
+    returns: 'list'
+  },
+  {
+    label: 'countBy',
+    kind: 'method',
+    detail: '(col) → $Table',
+    info: 'How many rows hold each value of a column, most common first. Columns: col, count.',
+    snippet: 'countBy("${col}")',
+    args: ['column'],
+    returns: 'table'
+  },
+  {
+    label: 'describe',
+    kind: 'method',
+    detail: '() → $Table',
+    info: 'Summary of every number column: count, mean, std, min, q1, median, q3, max.',
+    snippet: 'describe()',
+    returns: 'table'
+  },
+  {
+    label: 'std',
+    kind: 'method',
+    detail: '(col) → number',
+    info: 'Standard deviation (sample) of a number column; null with fewer than two numbers.',
+    snippet: 'std("${col}")',
+    args: ['column'],
+    returns: 'number'
+  },
+  {
+    label: 'variance',
+    kind: 'method',
+    detail: '(col) → number',
+    info: 'Variance (sample) of a number column.',
+    snippet: 'variance("${col}")',
+    args: ['column'],
+    returns: 'number'
+  },
+  {
+    label: 'mode',
+    kind: 'method',
+    detail: '(col) → value',
+    info: 'The most common value in a column.',
+    snippet: 'mode("${col}")',
+    args: ['column'],
+    returns: 'cell'
+  },
+  {
+    label: 'quantile',
+    kind: 'method',
+    detail: '(col, q) → number',
+    info: 'The value below which a share q (0 to 1) of the numbers fall: quantile("qty", 0.9).',
+    snippet: 'quantile("${col}", ${q})',
+    args: ['column'],
+    returns: 'number'
+  },
+  {
+    label: 'bins',
+    kind: 'method',
+    detail: '(col, width?) → $Table',
+    info: 'A histogram: how many numbers fall in each range. Columns: from, to, count. Ten even ranges unless you give a width.',
+    snippet: 'bins("${col}")',
+    args: ['column'],
+    returns: 'table'
+  },
+  {
+    label: 'pivot',
+    kind: 'method',
+    detail: '(rows, cols, values, how="sum") → $Table',
+    info: 'Summary table: one row per value of rows, one column per value of cols, each cell values combined with how. pivot("region", "status", "qty").',
+    snippet: 'pivot("${rows}", "${cols}", "${values}")',
+    args: ['column', 'column', 'column', 'how'],
+    returns: 'table'
+  },
+  {
+    label: 'melt',
+    kind: 'method',
+    detail: '(keep, name="column", value="value") → $Table',
+    info: 'Wide to long: keep these columns and turn every other column into name / value rows.',
+    snippet: 'melt("${keep}")',
+    args: ['column', 'any', 'any'],
+    returns: 'table'
+  },
+  {
+    label: 'transpose',
+    kind: 'method',
+    detail: '(col?) → $Table',
+    info: 'Columns become rows. With a column, its values name the new columns.',
+    snippet: 'transpose("${col}")',
+    args: ['column'],
+    returns: 'table'
+  },
+  {
+    label: 'explode',
+    kind: 'method',
+    detail: '(col, separator?) → $Table',
+    info: 'One row per item of a list cell, or per part of text split by separator: explode("tags", ",").',
+    snippet: 'explode("${col}", "${separator}")',
+    args: ['column'],
+    returns: 'table'
+  },
+  {
+    label: 'split',
+    kind: 'method',
+    detail: '(col, separator, into?) → $Table',
+    info: 'Split text in a column into new columns: split("name", " ", ["first", "last"]). The last one gets the rest.',
+    snippet: 'split("${col}", "${separator}", ["${first}", "${second}"])',
+    args: ['column'],
+    returns: 'table'
+  },
+  {
+    label: 'combine',
+    kind: 'method',
+    detail: '(cols, into, separator=" ") → $Table',
+    info: 'Join columns into a new one, skipping blanks: combine(["first", "last"], "name").',
+    snippet: 'combine(["${a}", "${b}"], "${into}")',
+    args: ['column'],
+    returns: 'table'
+  },
+  {
+    label: 'reorder',
+    kind: 'method',
+    detail: '(...cols) → $Table',
+    info: 'Move these columns to the front, in this order; the rest follow.',
+    snippet: 'reorder("${col}")',
+    args: ['columns'],
+    returns: 'table'
+  },
+  {
+    label: 'cast',
+    kind: 'method',
+    detail: '(types) → $Table',
+    info: 'Convert columns: cast({ qty: "number", day: "date", paid: "boolean" }). Types: number, integer, string, boolean, date, or "date DD/MM/YYYY". A cell that cannot convert becomes blank.',
+    snippet: 'cast({ ${col}: "${type}" })',
+    args: ['column'],
+    returns: 'table'
+  },
+  {
+    label: 'trim',
+    kind: 'method',
+    detail: '(...cols?) → $Table',
+    info: 'Trim spaces around text in these columns, or every column.',
+    snippet: 'trim()',
+    args: ['columns'],
+    returns: 'table'
+  },
+  {
+    label: 'replace',
+    kind: 'method',
+    detail: '(col, find, with) → $Table',
+    info: 'Replace text in a column’s cells: every match of a string, or what a RegExp matches.',
+    snippet: 'replace("${col}", "${find}", "${with}")',
+    args: ['column'],
+    returns: 'table'
+  },
+  {
+    label: 'rightJoin',
+    kind: 'method',
+    detail: '(other, on) → $Table',
+    info: 'Right join: keeps every row of the other table, in its order.',
+    snippet: 'rightJoin(${other}, "${on}")',
+    args: ['table', 'on'],
+    returns: 'table'
+  },
+  {
+    label: 'fullJoin',
+    kind: 'method',
+    detail: '(other, on) → $Table',
+    info: 'Full join: every row of both tables, matched where the keys agree.',
+    snippet: 'fullJoin(${other}, "${on}")',
+    args: ['table', 'on'],
+    returns: 'table'
+  },
+  {
+    label: 'crossJoin',
+    kind: 'method',
+    detail: '(other) → $Table',
+    info: 'Every row of this table paired with every row of the other.',
+    snippet: 'crossJoin(${other})',
+    args: ['table'],
+    returns: 'table'
+  },
+  {
+    label: 'lookup',
+    kind: 'method',
+    detail: '(other, on, ...cols) → $Table',
+    info: 'Add columns from the first matching row of another table, like a spreadsheet lookup: lookup(products, "sku", "unit_price"). Rows never repeat.',
+    snippet: 'lookup(${other}, "${on}", "${col}")',
+    args: ['table', 'on', 'any'],
+    returns: 'table'
+  },
+  {
+    label: 'union',
+    kind: 'method',
+    detail: '(other) → $Table',
+    info: 'Rows of both tables, each distinct row once.',
+    snippet: 'union(${other})',
+    args: ['table'],
+    returns: 'table'
+  },
+  {
+    label: 'intersect',
+    kind: 'method',
+    detail: '(other, ...cols?) → $Table',
+    info: 'Rows of this table that also appear in the other, compared on these columns or all.',
+    snippet: 'intersect(${other}, "${col}")',
+    args: ['table', 'columns'],
+    returns: 'table'
+  },
+  {
+    label: 'except',
+    kind: 'method',
+    detail: '(other, ...cols?) → $Table',
+    info: 'Rows of this table that do not appear in the other, compared on these columns or all.',
+    snippet: 'except(${other}, "${col}")',
+    args: ['table', 'columns'],
+    returns: 'table'
+  },
+  {
+    label: 'diff',
+    kind: 'method',
+    detail: '(other, key) → $Table',
+    info: 'What changed from this table to another, matched on a key column: one row per key added, removed, or changed. Columns: key, change, columns.',
+    snippet: 'diff(${other}, "${key}")',
+    args: ['table', 'column'],
+    returns: 'table'
+  },
+  {
+    label: 'toJson',
+    kind: 'method',
+    detail: '(indent=2) → string',
+    info: 'The rows as JSON text.',
+    snippet: 'toJson()',
+    returns: 'string'
+  },
+  {
+    label: 'toMarkdown',
+    kind: 'method',
+    detail: '() → string',
+    info: 'A Markdown table, header first.',
+    snippet: 'toMarkdown()',
+    returns: 'string'
+  },
+  {
+    label: 'toTsv',
+    kind: 'method',
+    detail: '() → string',
+    info: 'Tab-separated text, header first, ready to paste into a spreadsheet.',
+    snippet: 'toTsv()',
+    returns: 'string'
   }
 ]
 
@@ -993,6 +1809,22 @@ export const TABLE_STATICS: HelperDoc[] = [
     detail: '(rows) → $Table',
     info: 'A table from an array (or any iterable) of row objects.',
     snippet: 'fromRows(${rows})',
+    returns: 'table'
+  },
+  {
+    label: 'from',
+    kind: 'method',
+    detail: '(data) → $Table',
+    info: 'A table from anything that holds one: a table, CSV text, a list of objects (nested objects become a.b columns), a list of lists, or an object holding a list.',
+    snippet: 'from(${data})',
+    returns: 'table'
+  },
+  {
+    label: 'fromJson',
+    kind: 'method',
+    detail: '(value) → $Table',
+    info: 'A table from a parsed JSON value, read the way converting a JSON page reads it.',
+    snippet: 'fromJson(${value})',
     returns: 'table'
   }
 ]
@@ -1045,6 +1877,64 @@ export const GROUPED_MEMBERS: HelperDoc[] = [
     kind: 'property',
     detail: 'object[][]',
     info: 'The rows of each group, in first-seen order.'
+  },
+  {
+    label: 'min',
+    kind: 'method',
+    detail: '(col) → $Table',
+    info: 'One row per group with the smallest value of this column.',
+    snippet: 'min("${col}")',
+    args: ['column'],
+    returns: 'table'
+  },
+  {
+    label: 'max',
+    kind: 'method',
+    detail: '(col) → $Table',
+    info: 'One row per group with the largest value of this column.',
+    snippet: 'max("${col}")',
+    args: ['column'],
+    returns: 'table'
+  },
+  {
+    label: 'median',
+    kind: 'method',
+    detail: '(col) → $Table',
+    info: 'One row per group with the median of this column.',
+    snippet: 'median("${col}")',
+    args: ['column'],
+    returns: 'table'
+  },
+  {
+    label: 'each',
+    kind: 'method',
+    detail: '(fn) → undefined',
+    info: 'Call fn(rows, key) for each group: rows is a $Table, key holds the group’s values.',
+    snippet: 'each((rows, key) => ${body})'
+  },
+  {
+    label: 'map',
+    kind: 'method',
+    detail: '(fn) → any[]',
+    info: 'One result per group: map((rows, key) => …).',
+    snippet: 'map((rows, key) => ${value})',
+    returns: 'list'
+  },
+  {
+    label: 'get',
+    kind: 'method',
+    detail: '(...values) → $Table',
+    info: 'The rows of one group by its key values: groupBy("region").get("East").',
+    snippet: 'get("${value}")',
+    returns: 'table'
+  },
+  {
+    label: 'having',
+    kind: 'method',
+    detail: '(test) → $Table',
+    info: 'The rows of the groups that pass: having(rows => rows.length > 2).',
+    snippet: 'having((rows) => ${test})',
+    returns: 'table'
   }
 ]
 
@@ -1053,6 +1943,7 @@ export type WordDoc = { label: string; info: string }
 
 export const DATE_UNITS: WordDoc[] = [
   { label: 'year', info: 'Calendar years.' },
+  { label: 'quarter', info: 'Quarters of three calendar months.' },
   { label: 'month', info: 'Calendar months.' },
   { label: 'week', info: 'Weeks, Monday first.' },
   { label: 'day', info: 'Calendar days.' },
@@ -1118,7 +2009,12 @@ export const AGG_NAMES: WordDoc[] = [
   { label: 'count', info: 'Number of rows in the group.' },
   { label: 'first', info: 'The value in the group’s first row.' },
   { label: 'last', info: 'The value in the group’s last row.' },
-  { label: 'median', info: 'Median of the numeric cells.' }
+  { label: 'median', info: 'Median of the numeric cells.' },
+  { label: 'std', info: 'Standard deviation of the numeric cells.' },
+  { label: 'variance', info: 'Variance of the numeric cells.' },
+  { label: 'mode', info: 'The most common value.' },
+  { label: 'distinct', info: 'How many different values.' },
+  { label: 'list', info: 'Every value, as a list.' }
 ]
 
 export const SORT_DIRECTIONS: WordDoc[] = [

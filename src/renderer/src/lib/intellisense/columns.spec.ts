@@ -96,7 +96,46 @@ const EXACT = [
   `$Table.fromRows(orders.rows.map((row) => ({ ...row, big: row.qty > 2 })))`,
   `sales`,
   `sales.select('Order Date', 'Paid?')`,
-  `sales.rename({ 'Order Date': 'date', col4: 'note' })`
+  `sales.rename({ 'Order Date': 'date', col4: 'note' })`,
+  `orders.slice(2, 5)`,
+  `orders.skip(3).top('qty', 2).bottom('qty')`,
+  `orders.fillDown('status').trim().replace('sku', 'SKU-', '')`,
+  `orders.intersect(orders.head(2), 'order_id')`,
+  `orders.except(orders.head(2))`,
+  `orders.rank('qty')`,
+  `orders.rank('qty', 'asc', 'place')`,
+  `orders.rank('qty', 'desc', 'region')`,
+  `orders.cumsum('qty')`,
+  `orders.cumsum('qty', 'running')`,
+  `orders.countBy('region')`,
+  `orders.describe()`,
+  `orders.bins('qty', 2)`,
+  `orders.split('sku', '-', ['kind', 'code'])`,
+  `orders.split('customer', ' ', ['region', 'last'])`,
+  `orders.combine(['region', 'status'], 'where')`,
+  `orders.reorder('status', 'qty')`,
+  `orders.cast({ qty: 'string', order_id: 'string' })`,
+  `orders.melt('order_id')`,
+  `orders.melt(['order_id', 'region'], 'field', 'cell')`,
+  `orders.diff(orders.assign({ qty: 1 }), 'order_id')`,
+  `orders.rightJoin(products, 'sku')`,
+  `orders.fullJoin(products, 'sku')`,
+  `orders.crossJoin(products.head(2))`,
+  `orders.lookup(products, 'sku', 'unit_price', 'category')`,
+  `orders.lookup(products, 'sku')`,
+  `orders.union(orders.head(2))`,
+  `orders.partition('status', 'paid')[0]`,
+  `orders.chunk(5)[0]`,
+  `orders.groupBy('region').min('qty')`,
+  `orders.groupBy('region').max('date')`,
+  `orders.groupBy('region').median('qty')`,
+  `orders.groupBy('region').get('East')`,
+  `orders.groupBy('region').having((rows) => rows.length > 2)`,
+  `orders.groupBy('region').agg({ qty: 'std', customer: 'distinct', sku: 'mode' })`,
+  `$Table.from(orders)`,
+  `$Table.from(orders.rows)`,
+  `$Table.from([{ a: 1, b: 'x' }])`,
+  `$Table.fromJson({ data: [{ a: 1 }] })`
 ]
 
 /** Expressions the engine must admit it is unsure about. */
@@ -117,7 +156,16 @@ const INEXACT = [
   `orders.concat(other)`,
   `orders.concat([extra])`,
   `$Table.fromRows(rows)`,
-  `$Table.fromCsv(text)`
+  `$Table.fromCsv(text)`,
+  `orders.pivot('region', 'status', 'qty')`,
+  `orders.transpose('order_id')`,
+  `orders.split('sku', '-')`,
+  `orders.rank('qty', 'desc', name)`,
+  `orders.lookup(products, 'sku', name)`,
+  `orders.cast(types)`,
+  `orders.melt(name)`,
+  `$Table.from([{ a: { b: 1 } }])`,
+  `$Table.from(value)`
 ]
 
 function valueKind(value: unknown): string {
@@ -180,14 +228,19 @@ suite('column tracking against the real $Table', () => {
 })
 
 function actualKind(value: unknown): HelperReturn | 'other' {
+  if (value === undefined) return 'other'
   if (value instanceof $Table) return 'table'
   if (value instanceof $Grouped) return 'grouped'
   if (value instanceof $Date) return 'date'
   if (value instanceof Date) return 'nativeDate'
   if (Array.isArray(value)) {
     if (value.length === 2 && value.every((item) => typeof item === 'number')) return 'shape'
-    return value.every((item) => typeof item === 'string') ? 'strings' : 'rows'
+    if (value.length > 0 && value.every((item) => item instanceof $Table)) return 'tables'
+    if (value.length > 0 && value.every((item) => item instanceof $Date)) return 'dates'
+    if (value.every((item) => typeof item === 'string')) return 'strings'
+    return value.every((item) => typeof item === 'object' && item !== null) ? 'rows' : 'list'
   }
+  if (typeof value === 'object' && value !== null) return 'row'
   if (typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean') {
     return typeof value as HelperReturn
   }
@@ -214,7 +267,42 @@ suite('docs metadata against the real helpers', () => {
     median: ['qty'],
     innerJoin: [table, 'order_id'],
     leftJoin: [table, 'order_id'],
-    concat: [table]
+    rightJoin: [table, 'order_id'],
+    fullJoin: [table, 'order_id'],
+    crossJoin: [table.head(2)],
+    lookup: [table, 'order_id', 'qty'],
+    union: [table],
+    intersect: [table],
+    except: [table],
+    diff: [table, 'order_id'],
+    concat: [table],
+    find: ['status', 'paid'],
+    some: ['status', 'paid'],
+    every: ['status', 'paid'],
+    map: [(row: { qty: number }) => row.qty],
+    reduce: [(total: number) => total + 1, 0],
+    partition: ['status', 'paid'],
+    chunk: [5],
+    top: ['qty'],
+    bottom: ['qty'],
+    rank: ['qty'],
+    cumsum: ['qty'],
+    pluck: ['qty'],
+    distinct: ['region'],
+    countBy: ['region'],
+    std: ['qty'],
+    variance: ['qty'],
+    mode: ['region'],
+    quantile: ['qty', 0.5],
+    bins: ['qty'],
+    pivot: ['region', 'status', 'qty'],
+    melt: ['order_id'],
+    explode: ['sku', '-'],
+    split: ['sku', '-', ['a', 'b']],
+    combine: [['region', 'status'], 'both'],
+    reorder: ['qty'],
+    cast: [{ qty: 'string' }],
+    replace: ['sku', 'SKU', 'X']
   }
 
   it('every $Table member exists and returns what the docs say', () => {
@@ -225,8 +313,11 @@ suite('docs metadata against the real helpers', () => {
         doc.kind === 'method'
           ? (member as (...list: unknown[]) => unknown).apply(table, args[doc.label] ?? [])
           : member
-      if (doc.returns === 'cell') continue
-      expect(actualKind(value), doc.label).toBe(doc.returns)
+      if (doc.returns === 'cell' || doc.returns === undefined) continue
+      const kind = actualKind(value)
+      // A list of values may happen to hold only text or only rows.
+      if (doc.returns === 'list') expect(['list', 'strings', 'rows'], doc.label).toContain(kind)
+      else expect(kind, doc.label).toBe(doc.returns)
     }
   })
 
@@ -235,7 +326,14 @@ suite('docs metadata against the real helpers', () => {
     const groupedArgs: Record<string, unknown[]> = {
       agg: [{ qty: 'sum' }],
       sum: ['qty'],
-      mean: ['qty']
+      mean: ['qty'],
+      min: ['qty'],
+      max: ['qty'],
+      median: ['qty'],
+      each: [() => undefined],
+      map: [(rows: $Table) => rows.length],
+      get: ['East'],
+      having: [() => true]
     }
     for (const doc of GROUPED_MEMBERS) {
       const member = (grouped as unknown as Record<string, unknown>)[doc.label]
@@ -265,7 +363,9 @@ suite('docs metadata against the real helpers', () => {
       isSameOrBefore: [date],
       isSameOrAfter: [date],
       diff: [date, 'day'],
-      format: ['YYYY']
+      format: ['YYYY'],
+      businessDiff: [date],
+      relativeTo: [date]
     }
     for (const doc of DATE_MEMBERS) {
       const member = (date as unknown as Record<string, unknown>)[doc.label]

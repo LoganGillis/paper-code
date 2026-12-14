@@ -82,3 +82,15 @@ describe('signature help', () => {
     expect(shown(`${IMPORT}orders.sort("qty", ¶`)).toBe('sort(col, «dir?») → $Table')
   })
 })
+
+describe('signature help for the helper library', () => {
+  it('shows static helpers and new table methods', () => {
+    expect(shown(`$csv.save("x", ¶)`)).toBe('save(name, «data») → $Table')
+    expect(shown(`$json.get(¶)`)).toBe('get(«value», path, fallback?) → value')
+    expect(shown(`$fmt.money(1, ¶)`)).toBe('money(n, «symbol="$"», decimals=2) → string')
+    expect(shown(`$date.parse("x", ¶)`)).toBe('parse(text, «format?») → $Date')
+    expect(shown(`${IMPORT}orders.pivot("region", ¶)`)).toBe(
+      'pivot(rows, «cols», values, how="sum") → $Table'
+    )
+  })
+})

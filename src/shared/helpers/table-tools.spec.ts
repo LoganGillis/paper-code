@@ -292,7 +292,7 @@ describe('$Grouped', () => {
     expect(grouped.having((rows) => rows.length > 2).length).toBe(8)
     expect(() => grouped.agg({ qty: 'avg' as never })).toThrow('Unknown aggregate "avg" for "qty"')
     const seen: string[] = []
-    grouped.each((rows, key) => seen.push(String(key.region)))
+    grouped.each((rows, key) => seen.push(`${String(key.region)}${rows.length}`))
     expect(seen).toHaveLength(4)
   })
 })

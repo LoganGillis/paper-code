@@ -35,6 +35,8 @@ export type FunctionShape = {
   returns: Shape
   name?: string
   info?: string
+  /** A `$` helper with methods of its own, like `$csv.save`: the helper's name. */
+  statics?: string
 }
 
 export type Shape =
