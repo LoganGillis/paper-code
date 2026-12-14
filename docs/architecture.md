@@ -85,7 +85,24 @@ Space export (`shared/markdown-transfer.ts`) writes each Markdown page as a `.md
 
 ## Code editor
 
-CodeMirror 6 + `@codemirror/lang-javascript` + custom autocomplete (`paper-completions.ts`). Height 100%, scroller overflow, `requestMeasure` after layout.
+CodeMirror 6 + `@codemirror/lang-javascript`. Height 100%, scroller overflow, `requestMeasure` after layout.
+
+### Completions
+
+`src/renderer/src/lib/intellisense/` is a small static type engine over the Lezer syntax tree. It has no DOM and no editor view, so every module is tested in plain vitest.
+
+| Module | Job |
+| --- | --- |
+| `shapes.ts` | The types: table (columns with kind and distinct values), row, grouped, `$Date`, JSON shapes, arrays, functions |
+| `page-data.ts` | Reads a page into a shape (CSV with the run-time header and cell rules, JSON, a script's source) and caches it by `updatedAt`. Content past 1.5 MB is cut. Reads are deferred, never on the typing path |
+| `env.ts` | Page lookup for one script, using the run-time `requirePage` and its messages |
+| `infer.ts` | `Analysis`: scopes, then `typeOf(node)` memoised per tree. Imports, `$csv` / `$json` / `require`, destructuring, method chains, callbacks, same-file functions, imported script exports. Bounded by step and depth limits; it returns `unknown`, it never throws |
+| `complete.ts`, `signatures.ts`, `hover.ts`, `lint.ts` | What to offer, show, or flag at a position |
+| `native-docs.ts` | Native JS members and globals that exist in the sandbox |
+
+`paper-completions.ts` adapts those to CodeMirror (completion source, signature tooltip field, `hoverTooltip`, `linter`) and keeps one `Analysis` per syntax tree in a `WeakMap`. `use-intellisense.ts` builds the environment from the workspace: the page pool from `trees`, content from `pagesById` and unsaved run drafts, a lazy `pages.get` for the rest, and secret names from `secrets.list`. When a page finishes loading it swaps the environment and re-lints; an open list that was waiting on that page is rebuilt.
+
+Helper return types and argument roles live on the entries in `shared/helpers/docs.ts`; `columns.spec.ts` checks the column tracking against the real `$Table`.
 
 Do not let CM’s default search panel show; use `FindBar`.
 

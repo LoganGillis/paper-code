@@ -72,7 +72,7 @@ A click-drag **multi-block Markdown selection** (including custom nodes) was add
 | Custom MD nodes | `md-run-block.tsx`, `md-script-run.tsx`, `md-csv-embed.tsx`, `md-chart-embed.tsx`, `md-page-link.tsx` |
 | JSON page actions | `lib/json-actions.ts`, `json-preview-dialog.tsx`, `shared/json-text.ts` |
 | CSV grid / chart | `csv-editor.tsx`, `csv-chart.tsx`, `lib/chart-data.ts` |
-| Completions | `lib/paper-completions.ts`, `shared/helpers/docs.ts` |
+| Completions, hover, warnings | `lib/intellisense/`, `lib/paper-completions.ts`, `shared/helpers/docs.ts` |
 | Secrets UI | `secrets-dialog.tsx`, space `ItemMenu` |
 | Title bar / tabs | `tab-bar.tsx`, `sidebar.tsx` header (`app-drag`), `titleBarStyle: hiddenInset` |
 
@@ -103,8 +103,13 @@ A click-drag **multi-block Markdown selection** (including custom nodes) was add
 
 ## Completions
 
-- `DATE_ROOTS` / `TABLE_ROOTS` / `SECRET_ROOTS` are separate. Do not treat every `$` as a date.
-- `$csv("…")` path completions cannot live behind `ifNotIn(String)` or quotes will block them.
+- The engine is `src/renderer/src/lib/intellisense/`: pure modules with no DOM and no CodeMirror view, each with a vitest spec. `lib/paper-completions.ts` only wires them into CodeMirror; `use-intellisense.ts` feeds them the workspace.
+- A helper's type comes from `returns` and `args` on its entry in `shared/helpers/docs.ts`. Add a helper there, not in a second list. `columns.spec.ts` runs the real `$Table` to check the column tracking, so a change to `table.ts` that changes columns fails there.
+- Native JavaScript comes from `intellisense/native-docs.ts`, which lists only what the sandbox really has.
+- Page names resolve with the run-time resolver (`requirePage`), so the editor and a run agree, messages included.
+- Only secret **names** reach the editor (`secrets.list`). Never values.
+- Warnings are for certain mistakes only. If a type is unknown, or a page is still being read, say nothing.
+- `basicSetup`'s own `autocompletion` is off: two configurations cannot both set `override`. Keep every prop of `<CodeMirror>` stable, or the wrapper reconfigures the editor and drops snippet tab stops.
 
 ## Native / Prisma
 

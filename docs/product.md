@@ -84,7 +84,7 @@ CodeMirror 6. Each run gets its own isolated script process (Sucrase + `vm`), ne
 
 - Run button uses `RUN_ACCENT[page.iconColor]`.
 - Output is selectable. `console.log` prints `$Date` as a readable string, not `$time(…)`.
-- Completions: locals, standard JS, `$` APIs with descriptions. Script font is slightly small.
+- Completions follow the data: page names, a table's columns and their values, JSON keys, a script's exports, secret names, `$` helpers, and standard JS, each with a short description. Typing a page's name offers to import it. Signature help, hover, and quiet warnings (unknown page, column, secret, or date unit) use the same types. See `docs/helpers.md`. Script font is slightly small.
 
 ## CSV pages
 
