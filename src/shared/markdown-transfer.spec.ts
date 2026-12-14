@@ -1,56 +1,10 @@
-import { getSchema, Mark, Node } from '@tiptap/core'
-import StarterKit from '@tiptap/starter-kit'
 import { describe, expect, it } from 'vitest'
-import { richSchemaExtensions } from '@/lib/md-schema'
+import { paperDocSchema } from '@/lib/testing/doc-schema'
 import { docToMarkdown, markdownToDoc } from './markdown-transfer'
 
 type Json = Record<string, unknown>
 
-// Mirrors the editor's extensions (markdown-editor.tsx and md-*.tsx).
-const schema = getSchema([
-  StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
-  Node.create({
-    name: 'runnableCode',
-    group: 'block',
-    content: 'text*',
-    marks: '',
-    code: true,
-    addAttributes: () => ({ language: { default: 'javascript' }, blockId: { default: null } })
-  }),
-  Node.create({
-    name: 'csvEmbed',
-    group: 'block',
-    atom: true,
-    addAttributes: () => ({ pageId: { default: '' } })
-  }),
-  Node.create({
-    name: 'scriptRun',
-    group: 'block',
-    atom: true,
-    addAttributes: () => ({ pageId: { default: '' } })
-  }),
-  Node.create({
-    name: 'chartEmbed',
-    group: 'block',
-    atom: true,
-    addAttributes: () => ({
-      pageId: { default: '' },
-      kind: { default: '' },
-      x: { default: '' },
-      y: { default: '' }
-    })
-  }),
-  Node.create({
-    name: 'pageLink',
-    group: 'inline',
-    inline: true,
-    atom: true,
-    addAttributes: () => ({ pageId: { default: '' } })
-  }),
-  Mark.create({ name: 'textColor', addAttributes: () => ({ color: { default: null } }) }),
-  Mark.create({ name: 'highlightColor', addAttributes: () => ({ color: { default: null } }) }),
-  ...richSchemaExtensions()
-])
+const schema = paperDocSchema()
 
 const doc = (...content: Json[]): string => JSON.stringify({ type: 'doc', content })
 const p = (...content: Json[]): Json =>
