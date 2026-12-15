@@ -25,6 +25,7 @@ import { api } from '@/lib/rpc'
 import { filterPageHits, findPageHit } from '@/lib/pages'
 import { wantsNewTab } from '@/lib/platform'
 import { useWorkspace } from '@/lib/workspace'
+import { useEditable } from '@/lib/use-editable'
 
 const RESET = { kind: '', x: '', y: '', series: '', aggregate: '', stacked: '', horizontal: '' }
 
@@ -99,7 +100,7 @@ export const ChartEmbed = Node.create({
 
 function ChartEmbedView({ node, updateAttributes, editor }: ReactNodeViewProps): React.JSX.Element {
   const { trees, pagesById, selectPage } = useWorkspace()
-  const canEdit = editor.isEditable
+  const canEdit = useEditable(editor)
   const [query, setQuery] = useState('')
   const pageId = String(node.attrs.pageId || '')
   const hit = findPageHit(trees, pageId)

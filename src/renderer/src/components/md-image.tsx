@@ -16,6 +16,7 @@ import { altFromName } from '@/lib/image-insert'
 import { PaperImage } from '@/lib/md-schema'
 import { errorText, showError } from '@/lib/notify'
 import { cn } from '@/lib/utils'
+import { useEditable } from '@/lib/use-editable'
 
 export const PaperImageView = PaperImage.extend({
   addNodeView() {
@@ -47,7 +48,7 @@ function ImageView({
   editor,
   selected
 }: ReactNodeViewProps): React.JSX.Element {
-  const canEdit = editor.isEditable
+  const canEdit = useEditable(editor)
   const src = isImageSrc(node.attrs.src) ? node.attrs.src : ''
   const align = imageAlign(node.attrs.align)
   const storedWidth = imageWidth(node.attrs.width)

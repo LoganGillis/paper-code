@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { dateLabel, todayIso } from '@/lib/inline-date'
 import { InlineDate } from '@/lib/md-schema'
+import { useEditable } from '@/lib/use-editable'
 
 export const PaperInlineDate = InlineDate.extend({
   addNodeView() {
@@ -15,6 +16,7 @@ export const PaperInlineDate = InlineDate.extend({
 })
 
 function DateView({ node, updateAttributes, editor }: ReactNodeViewProps): React.JSX.Element {
+  const canEdit = useEditable(editor)
   const [open, setOpen] = useState(false)
   const iso = isoDate(node.attrs.date) ?? ''
   const chip = (
@@ -25,7 +27,7 @@ function DateView({ node, updateAttributes, editor }: ReactNodeViewProps): React
   )
   return (
     <NodeViewWrapper as="span" className="inline-block align-middle" contentEditable={false}>
-      {editor.isEditable ? (
+      {canEdit ? (
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger asChild>
             <button type="button" aria-label={`Date, ${dateLabel(iso)}`}>
