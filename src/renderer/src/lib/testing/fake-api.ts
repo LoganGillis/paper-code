@@ -142,7 +142,12 @@ export class FakeBackend {
       this.folders.push(row)
       return this.folderNode(row, [])
     },
-    'folders.update': () => undefined,
+    'folders.update': (input) => {
+      const row = this.folders.find((item) => item.id === input.id)
+      if (!row) throw new Error('That folder no longer exists.')
+      if (typeof input.name === 'string') row.name = input.name
+      return this.folderNode(row, [])
+    },
     'folders.move': () => undefined,
     'folders.duplicate': (input) => {
       const source = this.folders.find((row) => row.id === input.id)
@@ -153,12 +158,40 @@ export class FakeBackend {
     },
     'folders.delete': (input) => {
       const ids = this.subtree(String(input.id))
+      if (!this.folders.some((row) => row.id === input.id)) {
+        throw new Error('That folder no longer exists.')
+      }
+      const snapshot = {
+        spaceId: this.folders.find((row) => row.id === input.id)!.spaceId,
+        folders: ids.map((id) => ({ ...this.folders.find((row) => row.id === id)! })),
+        pages: [] as Array<{ id: string; folderId: string; trashed: boolean }>
+      }
       for (const page of Object.values(this.pages)) {
         if (page.folderId && ids.includes(page.folderId)) {
+          snapshot.pages.push({ id: page.id, folderId: page.folderId, trashed: !!page.deletedAt })
           Object.assign(page, { deletedAt: this.stamp(), archived: false, folderId: null })
         }
       }
       this.folders = this.folders.filter((row) => !ids.includes(row.id))
+      return snapshot
+    },
+    'folders.restore': (input) => {
+      const folders = input.folders as FolderRow[]
+      if (folders.some((row) => this.folders.some((item) => item.id === row.id))) {
+        throw new Error('That folder is already back.')
+      }
+      this.folders.push(...folders.map((row) => ({ ...row })))
+      for (const entry of input.pages as Array<{
+        id: string
+        folderId: string
+        trashed: boolean
+      }>) {
+        const page = this.pages[entry.id]
+        if (!page) continue
+        page.folderId = entry.folderId
+        if (!entry.trashed) page.deletedAt = null
+      }
+      return { pages: (input.pages as unknown[]).length, missing: 0 }
     },
     'pages.get': (input) => ({ ...this.find(input.id) }),
     'pages.create': (input) => {
@@ -185,7 +218,11 @@ export class FakeBackend {
     },
     'pages.restore': (input) => {
       const page = this.find(input.id)
+      if (input.archived !== undefined && !page.deletedAt) {
+        throw new Error('That page is not in the trash.')
+      }
       page.deletedAt = null
+      if (typeof input.archived === 'boolean') page.archived = input.archived
       return { ...page }
     },
     'pages.purge': (input) => {

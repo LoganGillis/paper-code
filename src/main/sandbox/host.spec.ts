@@ -7,6 +7,8 @@ import {
   MAX_OBJECT_BREADTH,
   MAX_OUTPUT_CHARS,
   MAX_RESULT_TEXT,
+  MAX_SAVES,
+  MAX_SAVE_CHARS,
   MAX_TABLE_ROWS,
   MAX_TEXT,
   OUTPUT_TRUNCATED
@@ -547,5 +549,278 @@ describe('sandbox engine', () => {
   it('caps live timers', async () => {
     const out = await run('for (let i = 0; i < 20000; i++) setTimeout(() => {}, 1e6)')
     expect(out.error).toBe('Too many timers')
+  })
+})
+
+describe('sandbox page saves', () => {
+  const guide = makePage({ id: 'paper:guide', title: 'Guide', spaceId: 'ws', type: 'javascript' })
+  const sample = makePage({
+    id: 'paper:guide:orders',
+    title: 'orders',
+    spaceId: 'ws',
+    content: 'order_id,qty\n1001,3\n',
+    locked: true
+  })
+
+  it('collects a converted page and returns what a later read gives', async () => {
+    const out = await run('$json.save("Data copy", $csv("Data"))')
+    expect(out.error).toBeUndefined()
+    expect(out.saves).toEqual([
+      {
+        type: 'json',
+        title: 'Data copy',
+        content: '[\n  {\n    "n": 1\n  },\n  {\n    "n": 2\n  }\n]\n'
+      }
+    ])
+    expect(out.resultObject).toEqual([{ n: 1 }, { n: 2 }])
+    expect(out).not.toHaveProperty('saved')
+    expect(out).not.toHaveProperty('unsaved')
+  })
+
+  it('writes CSV from a table, rows, a JSON value, and CSV text', async () => {
+    const out = await run(`
+      $csv.save("a", $csv("Data").assign({ twice: (row) => row.n * 2 }))
+      $csv.save("b.csv", [{ id: 1, tags: ["x", "y"], at: { city: "Oslo" }, day: $date(2026, 3, 2) }])
+      $csv.save("c", { data: [{ name: "Ada" }, { name: 'Bo "B"' }] })
+      $csv.save("d", "x,y\\n1,2\\n")
+      $csv.save("e", [])
+    `)
+    expect(out.error).toBeUndefined()
+    expect(out.saves?.map((save) => [save.title, save.content])).toEqual([
+      ['a', 'n,twice\n1,2\n2,4\n'],
+      ['b', 'id,tags,at.city,day\n1,"[""x"",""y""]",Oslo,2026-03-02\n'],
+      ['c', 'name\nAda\n"Bo ""B"""\n'],
+      ['d', 'x,y\n1,2\n'],
+      ['e', '']
+    ])
+  })
+
+  it('reads back what it saved, by $csv, $json, and import', async () => {
+    const out = await run(`
+      const before = require("Data.csv").length
+      $csv.save("Data", [{ n: 7 }])
+      $json.save("fresh", { ok: true })
+      $json.save("fresh", { ok: false, again: 1 })
+      console.log(before, $csv("Data").rows, require("Data.csv").length, $json("fresh"), require("fresh").again)
+    `)
+    expect(out.error).toBeUndefined()
+    expect(out.logs[0].message).toBe('2 [ { n: 7 } ] 1 { ok: false, again: 1 } 1')
+    expect(out.saves).toEqual([
+      { type: 'csv', title: 'Data', content: 'n\n7\n' },
+      { type: 'json', title: 'fresh', content: '{\n  "ok": false,\n  "again": 1\n}\n' }
+    ])
+  })
+
+  it('saves next to the running page, whichever module called', async () => {
+    const extra = [
+      makePage({
+        id: 'm2',
+        title: 'writer',
+        spaceId: 'ws',
+        type: 'javascript',
+        folderId: 'reports',
+        content: 'exports.write = () => $json.save("Data", { at: "saved" })'
+      })
+    ]
+    const out = await runWith(
+      'require("Workshop/Reports/writer").write(); [$json("Workshop//Data").at, $json("Workshop/Reports/Data").at].join()',
+      { pages: [...pages, ...extra] }
+    )
+    expect(out.result).toBe('saved,reports')
+  })
+
+  it('refuses a locked page and a title several pages share', async () => {
+    const extra = [
+      makePage({ id: 'l1', title: 'Frozen', spaceId: 'ws', locked: true }),
+      makePage({ id: 'd1', title: 'Twin', spaceId: 'ws' }),
+      makePage({ id: 'd2', title: 'Twin', spaceId: 'ws' })
+    ]
+    const go = (source: string): ReturnType<typeof runInSandbox> =>
+      runWith(source, { pages: [...pages, ...extra] })
+    const locked = await go('$csv.save("Frozen", [{ a: 1 }])')
+    expect(locked.error).toBe(
+      '"Frozen" is locked, so it was not replaced. Unlock it, or save under another name.'
+    )
+    expect(locked.saves).toBeUndefined()
+    expect((await go('$csv.save("Twin", [{ a: 1 }])')).error).toBe(
+      '2 CSV pages here are titled "Twin". Rename one so the save knows which to replace.'
+    )
+    const caught = await go('try { $csv.save("Frozen", [{ a: 1 }]) } catch {}; $json.save("ok", 1)')
+    expect(caught.saves?.map((save) => save.title)).toEqual(['ok'])
+  })
+
+  it('saves nothing when the script fails or times out, and says so', async () => {
+    const reason = 'The script failed, so nothing was saved.'
+    const failed = await run(
+      '$json.save("a", [1]); $csv.save("b", [{ x: 1 }]); throw new Error("no")'
+    )
+    expect(failed.error).toBe('no')
+    expect(failed.saves).toBeUndefined()
+    expect(failed.unsaved).toEqual([
+      { title: 'a', type: 'json', reason },
+      { title: 'b', type: 'csv', reason }
+    ])
+    const late = await run('$json.save("a", [1]); for (;;) {}', 200)
+    expect(late.error).toBe('Timed out after 200ms')
+    expect(late.saves).toBeUndefined()
+    expect(late.unsaved).toEqual([{ title: 'a', type: 'json', reason }])
+    const rejected = await run('$json.save("a", [1]); Promise.reject(new Error("later"))')
+    expect(rejected.saves).toBeUndefined()
+    expect(rejected.unsaved).toHaveLength(1)
+  })
+
+  it('masks secrets in saved content and titles, and keeps JSON valid', async () => {
+    const secrets = { API_KEY: 'sk-live-12345', QUOTED: 'say "hi", ok', PIN: '482913' }
+    const out = await runWith(
+      `
+      $csv.save("keys", [{ key: $secret("API_KEY"), note: $secret("QUOTED") }])
+      $json.save("config", { key: $secret("API_KEY"), note: $secret("QUOTED"), pin: 482913, list: [1482913] })
+      $json.save("for " + $secret("API_KEY"), [$secret("API_KEY")])
+      $csv.save("raw", "token\\n" + $secret("API_KEY") + "\\n")
+    `,
+      { secrets }
+    )
+    expect(out.error).toBeUndefined()
+    const text = JSON.stringify(out.saves)
+    for (const leak of ['sk-live', 'say ', '482913']) expect(text).not.toContain(leak)
+    const [keys, config, titled, raw] = out.saves ?? []
+    expect(keys.content).toBe('key,note\n$secret(API_KEY),"$secret(QUOTED)"\n')
+    expect(JSON.parse(config.content)).toEqual({
+      key: '$secret(API_KEY)',
+      note: '$secret(QUOTED)',
+      pin: '$secret(PIN)',
+      list: ['1$secret(PIN)']
+    })
+    expect(titled.title).toBe('for $secret(API_KEY)')
+    expect(JSON.parse(titled.content)).toEqual(['$secret(API_KEY)'])
+    expect(raw.content).toBe('token\n$secret(API_KEY)\n')
+  })
+
+  it('limits how many pages, how much text, and which names', async () => {
+    // Saving megabytes is slow on CI runners; the limits, not the clock, are under test.
+    const error = async (source: string): Promise<string | undefined> =>
+      (await run(source, 60_000)).error
+    expect(await error(`for (let i = 0; i <= ${MAX_SAVES}; i++) $json.save("p" + i, i)`)).toBe(
+      `A run can save at most ${MAX_SAVES} pages`
+    )
+    expect(await error(`$csv.save("big", "x".repeat(${MAX_SAVE_CHARS + 1}))`)).toBe(
+      '"big" is too large to save: 2,000,001 characters, and a page can hold 2,000,000'
+    )
+    expect(
+      await error(
+        `const text = "x".repeat(${MAX_SAVE_CHARS}); for (let i = 0; i < 5; i++) $csv.save("p" + i, text)`
+      )
+    ).toBe('A run can save at most 8,000,000 characters across its pages')
+    expect(await error('$json.save("Reports/summary", 1)')).toBe(
+      '"Reports/summary" has a slash. A page is saved next to its script, by title'
+    )
+    expect(await error('$json.save("  ", 1)')).toBe('A saved page needs a name')
+    expect(await error('$json.save(42, 1)')).toBe('Pass a page name as a string')
+    expect(await error(`$json.save("${'t'.repeat(121)}", 1)`)).toBe(
+      'A page name can be at most 120 characters'
+    )
+    expect(await error('$json.save("x")')).toBe(
+      '$json.save takes a name and a value, like $json.save("summary", rows)'
+    )
+    expect(await error('$json.save("x", () => 1)')).toBe(
+      'There is nothing to write as JSON. Pass a list, an object, or a table.'
+    )
+    expect(await error('$csv.save("x", 5)')).toBe(
+      'A single value cannot become a table. Pass a list, an object, or CSV text.'
+    )
+    expect(await error('const a = []; a.push(a); $json.save("x", a)')).toMatch(
+      /^This value cannot be written as JSON \(/
+    )
+    const many = await run(`for (let i = 0; i < 50; i++) $json.save("same", i); $json("same")`)
+    expect(many.result).toBe('49')
+    expect(many.saves).toHaveLength(1)
+  }, 120_000)
+
+  it('lets a Guide run read back a save over a locked sample', async () => {
+    const out = await runInSandbox(
+      {
+        language: 'javascript',
+        source:
+          '$csv.save("orders", $csv("orders").assign({ big: (row) => row.qty > 2 })); $csv("orders").columns.join()',
+        context: { page: guide, pages: [sample, ...pages], spaces, folders }
+      },
+      prelude
+    )
+    expect(out.error).toBeUndefined()
+    expect(out.result).toBe('order_id,qty,big')
+    expect(out.saves).toHaveLength(1)
+  })
+})
+
+describe('helper library in the script engine', () => {
+  const orders = makePage({
+    id: 'o1',
+    title: 'orders',
+    spaceId: 'ws',
+    content:
+      'order_id,region,status,qty,sku\n1,East,paid,3,TEA\n2,West,paid,2,MUG\n3,East,pending,1,TEA\n'
+  })
+  const go = async (source: string): Promise<string | undefined> => {
+    const out = await runInSandbox(
+      {
+        language: 'javascript',
+        source,
+        context: { page: script, pages: [orders, ...pages], spaces, folders }
+      },
+      prelude
+    )
+    if (out.error) throw new Error(out.error)
+    return out.result
+  }
+
+  it('converts CSV and JSON both ways', async () => {
+    expect(await go('$json.stringify($csv("orders").select("order_id", "qty"), 0)')).toBe(
+      '[{"order_id":1,"qty":3},{"order_id":2,"qty":2},{"order_id":3,"qty":1}]'
+    )
+    expect(await go('$csv.stringify($json.parse("[{\'a\': 1, /* c */ }]"))')).toBe('a\n1\n')
+    expect(await go('$csv.parse("x,y\\n1,2").columns.join()')).toBe('x,y')
+    expect(await go('$Table.from({ data: [{ a: 1 }] }).toMarkdown()')).toBe('| a |\n| --- |\n| 1 |')
+    expect(await go('$json.toTable([{ a: { b: 1 } }]).columns.join()')).toBe('a.b')
+  })
+
+  it('reshapes, ranks, and summarises', async () => {
+    expect(await go('JSON.stringify($csv("orders").pivot("region", "status", "qty").rows)')).toBe(
+      '[{"region":"East","paid":3,"pending":1},{"region":"West","paid":2,"pending":null}]'
+    )
+    expect(await go('$csv("orders").describe().find("column", "qty").mean')).toBe('2')
+    expect(await go('$csv("orders").rank("qty").pluck("rank").join()')).toBe('1,2,3')
+    expect(
+      await go(
+        '$csv("orders").groupBy("region").map((rows, key) => key.region + rows.length).join()'
+      )
+    ).toBe('East2,West1')
+    expect(await go('$csv("orders").cast({ qty: "string" }).first().qty')).toBe('3')
+    expect(await go('$csv("orders").countBy("sku").toTsv()')).toBe('sku\tcount\nTEA\t2\nMUG\t1')
+  })
+
+  it('has JSON tools, dates, and formatting without Intl', async () => {
+    expect(await go('$json.get({ a: [{ b: 7 }] }, "a[0].b")')).toBe('7')
+    expect(await go('$json.paths($json.set({}, "x.y", 1)).join()')).toBe('x.y')
+    expect(await go('$json.diff({ a: 1 }, { a: 2 }).length')).toBe('1')
+    expect(await go('$date.parse("02/03/2026", "DD/MM/YYYY").addBusinessDays(5).toString()')).toBe(
+      '2026-03-09'
+    )
+    expect(await go('$date.range("2026-01-01", "2026-01-03").length')).toBe('3')
+    expect(await go('$date("2026-08-18").isoWeek + "/" + $date("2026-08-18").quarter')).toBe('34/3')
+    expect(
+      await go(
+        '[$fmt.number(1234567.891), $fmt.money(-3.5, "€"), $fmt.percent(0.125, 1), $fmt.bytes(1536), $fmt.duration(3900000), $fmt.plural(2, "city"), $fmt.slug("Héllo Wörld"), $fmt.title("big dog")].join("|")'
+      )
+    ).toBe('1,234,567.89|-€3.50|12.5%|1.5 KB|1h 5m|2 cities|hello-world|Big Dog')
+  })
+
+  it('gives readable errors', async () => {
+    await expect(go('$csv("orders").top("price")')).rejects.toThrow(
+      'top: no column "price". The columns are order_id, region, status, qty, sku.'
+    )
+    await expect(go('$csv("orders").groupBy("region").agg({ qty: "avg" })')).rejects.toThrow(
+      'Unknown aggregate "avg" for "qty"'
+    )
+    await expect(go('$fmt.money("lots")')).rejects.toThrow('$fmt.money takes a number')
   })
 })

@@ -262,6 +262,23 @@ export function requirePage(
   throw new Error(options.missing)
 }
 
+/**
+ * The live pages a script on `from` replaces when it saves `title` as `type`: same space, same
+ * folder, same type, same title. More than one means the save cannot tell which.
+ */
+export function savedPageTargets(pages: Page[], from: Page, type: PageType, title: string): Page[] {
+  return pages.filter(
+    (page) =>
+      page.spaceId === from.spaceId &&
+      page.folderId === from.folderId &&
+      page.type === type &&
+      !page.archived &&
+      !page.deletedAt &&
+      page.id !== from.id &&
+      page.title.trim() === title
+  )
+}
+
 export type PageLoadKind = 'csv' | 'json' | 'module'
 
 const MODULE_TYPES: readonly PageType[] = ['javascript', 'typescript', 'csv', 'json']

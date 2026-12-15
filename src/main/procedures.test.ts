@@ -174,7 +174,9 @@ test('C3: typing makes one version per pause, ⌘S adds one, and history is thin
   assert.equal(left[0].content, doc())
   const listed = await p.pages.listVersions({ id: page.id })
   assert.equal(listed.length, 120)
-  assert.equal(listed[0].content, doc())
+  assert.equal(listed[0].size, doc().length)
+  assert.ok(!('content' in listed[0]), 'the list carries no content')
+  assert.equal((await p.pages.getVersion({ id: page.id, versionId: listed[0].id })).content, doc())
   assert.ok(Date.now() - Date.parse(listed.at(-1)!.createdAt) > 3 * 24 * 60 * minute)
 })
 
@@ -411,4 +413,47 @@ test('A7: a CSV too large to open is refused before it is read', async () => {
   writeFileSync(small, 'a,b\n1,2\n')
   pickNext(small)
   assert.deepEqual(await p.app.pickCsv(), { name: 'small', content: 'a,b\n1,2\n', type: 'csv' })
+})
+
+test('pages.convert copies a page as another type next to the original', async () => {
+  const space = await p.spaces.create({ name: 'Convert' })
+  const folder = await p.folders.create({ spaceId: space.id, name: 'Data' })
+  const csv = await p.pages.create({
+    spaceId: space.id,
+    folderId: folder.id,
+    type: 'csv',
+    title: 'orders',
+    content: 'sku,qty\nTEA,3\nMUG,2\n'
+  })
+
+  const json = await p.pages.convert({ id: csv.id, to: 'json' })
+  assert.equal(json.type, 'json')
+  assert.equal(json.title, 'orders copy')
+  assert.equal(json.folderId, folder.id)
+  assert.deepEqual(JSON.parse(json.content), [
+    { sku: 'TEA', qty: 3 },
+    { sku: 'MUG', qty: 2 }
+  ])
+  assert.equal((await p.pages.get({ id: csv.id })).content, 'sku,qty\nTEA,3\nMUG,2\n')
+
+  const again = await p.pages.convert({ id: csv.id, to: 'json' })
+  assert.equal(again.title, 'orders copy 2')
+
+  const back = await p.pages.convert({ id: json.id, to: 'csv' })
+  assert.equal(back.content, 'sku,qty\nTEA,3\nMUG,2\n')
+
+  const ts = await p.pages.create({
+    spaceId: space.id,
+    type: 'typescript',
+    title: 'typed',
+    content: "import orders from 'orders'\nconst n: number = orders.length\nconsole.log(n)\n"
+  })
+  const js = await p.pages.convert({ id: ts.id, to: 'javascript' })
+  assert.equal(js.type, 'javascript')
+  assert.match(js.content, /import orders from 'orders'/)
+  assert.doesNotMatch(js.content, /: number/)
+
+  await assert.rejects(p.pages.convert({ id: csv.id, to: 'typescript' }), /cannot become/)
+  const bad = await p.pages.create({ spaceId: space.id, type: 'json', title: 'bad', content: '{' })
+  await assert.rejects(p.pages.convert({ id: bad.id, to: 'csv' }), /not valid JSON/)
 })

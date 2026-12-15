@@ -1,0 +1,331 @@
+/* The built-in Guide: contents rail, breadcrumbs, reading column, cards, prev / next. */
+
+.guide {
+  --guide-line: color-mix(in oklab, var(--foreground) 9%, transparent);
+  --guide-wash: color-mix(in oklab, var(--page-accent) 9%, transparent);
+  --guide-hover: color-mix(in oklab, var(--foreground) 5%, transparent);
+}
+
+/* Contents rail */
+
+.guide-rail {
+  width: 15rem;
+  flex-shrink: 0;
+  overflow-y: auto;
+  padding: 0.85rem 0.6rem 1.5rem;
+  border-right: 1px solid var(--guide-line);
+  background: color-mix(in oklab, var(--sidebar) 45%, var(--paper));
+}
+
+.guide-toc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.guide-toc-list .guide-toc-list {
+  margin: 1px 0 4px 0.95rem;
+  padding-left: 0.45rem;
+  border-left: 1px solid var(--guide-line);
+}
+
+.guide-toc-item {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 0.45rem;
+  border-radius: 0.4rem;
+  padding: 0.28rem 0.5rem;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--ink-soft);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.guide-toc-item:hover {
+  background: var(--guide-hover);
+  color: var(--foreground);
+}
+
+.guide-toc-item.guide-toc-child {
+  font-size: 12.5px;
+  padding-top: 0.22rem;
+  padding-bottom: 0.22rem;
+}
+
+.guide-toc-item[aria-current='page'] {
+  background: var(--guide-wash);
+  color: var(--foreground);
+  font-weight: 550;
+}
+
+.guide-popover .guide-toc-list:first-child {
+  max-height: min(28rem, 70vh);
+  overflow-y: auto;
+}
+
+/* Top bar */
+
+.guide-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.9rem 0.4rem 0.6rem;
+  background: color-mix(in oklab, var(--paper) 88%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+.guide-beside .guide-bar {
+  padding-right: 2.75rem;
+}
+
+.guide-crumbs {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+
+.guide-crumb {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.3rem;
+  border-radius: 0.35rem;
+  padding: 0.15rem 0.35rem;
+}
+
+button.guide-crumb:hover {
+  background: var(--guide-hover);
+  color: var(--foreground);
+}
+
+/* Reading column */
+
+.guide-column {
+  width: 100%;
+  max-width: 48rem;
+  padding: 1.75rem 3rem 4rem 2.5rem;
+}
+
+.guide-head {
+  margin-bottom: 1.4rem;
+  padding-left: 0.25rem;
+}
+
+.guide-head-icon {
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 0.7rem;
+  margin-bottom: 0.9rem;
+}
+
+.guide-title {
+  font-size: 2.3rem;
+  line-height: 1.12;
+  font-weight: 650;
+  letter-spacing: -0.04em;
+}
+
+.guide-lead {
+  margin-top: 0.55rem;
+  font-size: 1.05rem;
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+.guide-doc .tiptap {
+  min-height: 0;
+  font-size: 0.96rem;
+  line-height: 1.72;
+}
+
+.guide-doc .tiptap > h2 {
+  margin-top: 2.1rem;
+  padding-top: 0.2rem;
+}
+
+.guide-doc .tiptap > h2:first-child,
+.guide-doc .tiptap > h3:first-child {
+  margin-top: 0;
+}
+
+.guide-doc .tiptap > h3 {
+  margin-top: 1.4rem;
+}
+
+.guide-doc .tiptap > p + p {
+  margin-top: 0.55rem;
+}
+
+.guide-doc .tiptap table {
+  font-size: 0.9rem;
+}
+
+/* Cards */
+
+.guide-children,
+.guide-pager {
+  margin-left: 0.25rem;
+}
+
+.guide-children {
+  margin-top: 2.25rem;
+}
+
+.guide-kicker {
+  margin-bottom: 0.7rem;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+.guide-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14.5rem, 1fr));
+  gap: 0.65rem;
+}
+
+.guide-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.3rem;
+  min-width: 0;
+  border: 1px solid var(--guide-line);
+  border-radius: 0.7rem;
+  padding: 0.85rem 0.95rem 0.9rem;
+  text-align: left;
+  background: color-mix(in oklab, var(--paper) 70%, var(--background));
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    transform 140ms ease;
+}
+
+.guide-card:hover {
+  border-color: color-mix(in oklab, var(--foreground) 20%, transparent);
+  background: var(--paper);
+}
+
+.guide-card:active {
+  transform: translateY(1px);
+}
+
+.guide-card > :first-child {
+  margin-bottom: 0.35rem;
+}
+
+.guide-card-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--foreground);
+}
+
+.guide-card-blurb {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+.guide-card-more {
+  margin-top: 0.35rem;
+  font-size: 12px;
+  line-height: 1.45;
+  color: color-mix(in oklab, var(--muted-foreground) 80%, transparent);
+}
+
+/* Previous / next */
+
+.guide-pager {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.65rem;
+  margin-top: 3rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--guide-line);
+}
+
+.guide-pager-link {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+  border: 1px solid var(--guide-line);
+  border-radius: 0.65rem;
+  padding: 0.7rem 0.9rem;
+  text-align: left;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.guide-pager-link:hover {
+  border-color: color-mix(in oklab, var(--foreground) 20%, transparent);
+  background: var(--guide-hover);
+}
+
+.guide-pager-next {
+  align-items: flex-end;
+  text-align: right;
+  grid-column: 2;
+}
+
+.guide-pager-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.guide-pager-title {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14.5px;
+  font-weight: 550;
+  color: var(--foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .guide-card,
+  .guide-pager-link,
+  .guide-toc-item {
+    transition: none;
+  }
+}
+
+/* Narrow panes (a side pane, a small window): less margin, a smaller title. */
+
+.guide-scroll {
+  container-type: inline-size;
+}
+
+@container (max-width: 620px) {
+  .guide-column {
+    padding: 1.25rem 1.5rem 3rem 1.25rem;
+  }
+
+  .guide-title {
+    font-size: 1.85rem;
+  }
+
+  .guide-pager {
+    grid-template-columns: 1fr;
+  }
+
+  .guide-pager-next {
+    grid-column: 1;
+  }
+}

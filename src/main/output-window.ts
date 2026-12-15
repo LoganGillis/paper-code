@@ -1,5 +1,6 @@
 import { BrowserWindow, ipcMain, type WebContents } from 'electron'
 import type { OutputSnapshot } from '../shared/api'
+import { isDockSide } from '../shared/output-dock'
 import { createPaperWindow, loadRenderer } from './window'
 
 type Slot = {
@@ -104,6 +105,14 @@ export function registerOutputWindows(): void {
     slot.window.close()
   })
 
+  // An output window picks where its output docks. The owner hears the side before the close.
+  ipcMain.on('paper:output-dock-side', (event, side: unknown) => {
+    const slot = slotFor(event.sender)
+    if (!slot || !isDockSide(side)) return
+    if (!slot.owner.isDestroyed()) slot.owner.send('paper:output-dock-side', slot.key, side)
+    slot.window.close()
+  })
+
   ipcMain.handle('paper:output-is-open', (event, key: string) => {
     const slot = typeof key === 'string' ? slots.get(key) : undefined
     return Boolean(slot && !slot.window.isDestroyed() && mayControl(slot, event.sender))
@@ -120,7 +129,7 @@ export function registerOutputWindows(): void {
     if (!slot) return
     const current = snapshots.get(slot.key)
     if (!current) return
-    const next: OutputSnapshot = { ...current, run: null, running: false }
+    const next: OutputSnapshot = { ...current, run: null, running: false, timing: null }
     snapshots.set(slot.key, next)
     sendState(slot)
     if (!slot.owner.isDestroyed()) slot.owner.send('paper:output-cleared', slot.key)

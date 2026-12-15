@@ -1,19 +1,52 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { IconColorId, IconName } from '@shared/icons'
-import type { Page, PageType, Space, SpaceTree, TabRef } from '@shared/api'
+import type {
+  Page,
+  PageType,
+  SavedPage,
+  Space,
+  SpaceTree,
+  TabRef,
+  TrashedFolder
+} from '@shared/api'
 import { lockedMessage } from '@shared/locks'
 import { api } from '@/lib/rpc'
 import { DESK_PAGE_ID, buildDeskPage, isDeskPageId } from '@/lib/desk'
-import { GUIDE_PAGE_ID, buildGuidePage, isGuidePageId } from '@/lib/guide'
+import { GUIDE_PAGE_ID, buildGuidePage, isGuidePageId, isKnownGuidePage } from '@/lib/guide'
 import { buildGuideDataPages, isGuideDataPageId } from '@shared/guide-data'
 import { jsonFileContent, resolveJsonPaste } from '@/lib/json-actions'
 import { useJsonPreview } from '@/lib/json-preview'
 import { clearError, errorText, showError, showUndo } from '@/lib/notify'
-import { defaultPageTitle } from '@shared/titles'
+import { toast } from 'sonner'
+import {
+  createTreeHistory,
+  groupActions,
+  type HistoryResult,
+  type TreeAction
+} from '@/lib/tree-history'
+import {
+  appearanceAction,
+  archiveAction,
+  folderAppearedAction,
+  lockAction,
+  moveAction,
+  pageAppearedAction,
+  quoted,
+  renameFolderAction,
+  renamePageAction,
+  renameSpaceAction,
+  trashFolderAction,
+  trashPageAction,
+  type TreeEffects
+} from '@/lib/tree-actions'
+import { placeOf, type Place } from '@/lib/tree-nav'
+import { defaultPageTitle, displayTitle } from '@shared/titles'
 import {
   NAME_MAX,
   PAGE_TITLE_MAX,
   collectPages,
+  findAnyPage,
+  findFolderNode,
   folderInTree,
   folderWithin,
   pageState,
@@ -32,6 +65,42 @@ import {
   parseBlockPageId,
   writeRunBlock
 } from '@/lib/run-block'
+import { flushPage } from '@/lib/page-panes'
+import { findFolder } from '@/lib/move-targets'
+import { PAGE_TYPE_NAMES } from '@/lib/page-info'
+import { reportImport } from '@/lib/import-files'
+import { convertPageContent } from '@shared/page-convert'
+import { planClipboardPage, planImport, type SkippedFile } from '@shared/import-files'
+import type { PickedFiles } from '@shared/api'
+
+/** Page tooling: each tree change returns what it made or moved, so it can be undone. */
+export type WorkspaceTools = {
+  /** Closes these tabs at once; the desk stays. When the open page closes, `focus` opens next. */
+  closeTabs: (pageIds: string[], focus?: string) => void
+  /** Saves open edits, then makes a copy as `to` next to the page and opens it. */
+  convertPage: (id: string, to: PageType) => Promise<Page | null>
+  movePageTo: (
+    id: string,
+    folderId: string | null
+  ) => Promise<{ id: string; from: string | null; to: string | null } | null>
+  moveFolderTo: (
+    id: string,
+    parentId: string | null
+  ) => Promise<{ id: string; from: string | null; to: string | null } | null>
+  /** Makes pages from read files in a space (and folder), then says what was skipped and why. */
+  importFiles: (
+    spaceId: string,
+    folderId: string | null | undefined,
+    picked: PickedFiles
+  ) => Promise<{ created: Page[]; skipped: SkippedFile[] }>
+  /** Asks for files, then imports them. Null when the dialog is cancelled. */
+  importFromDialog: (
+    spaceId: string,
+    folderId?: string | null
+  ) => Promise<{ created: Page[]; skipped: SkippedFile[] } | null>
+  /** A new page from the clipboard, its type read from the text. */
+  createPageFromClipboard: (spaceId: string, options?: SelectPageOptions) => Promise<Page | null>
+}
 
 export type SelectPageOptions = {
   newTab?: boolean
@@ -108,12 +177,12 @@ type WorkspaceContextValue = {
     id: string
     folderId?: string | null
     beforeId?: string | null
-  }) => Promise<void>
+  }) => Promise<boolean>
   moveFolder: (input: {
     id: string
     parentId?: string | null
     beforeId?: string | null
-  }) => Promise<void>
+  }) => Promise<boolean>
   showArchived: boolean
   setShowArchived: (value: boolean) => void
   showTrash: boolean
@@ -131,10 +200,15 @@ type WorkspaceContextValue = {
   updatePageFlags: (id: string, flags: { locked?: boolean; spellcheck?: boolean }) => Promise<void>
   /** The restored page, or null (after showing why) when it could not be restored. */
   restorePageVersion: (id: string, versionId: string) => Promise<Page | null>
+  /** Bumped for a page whose stored text changed outside its editor, so open panes reload it. */
+  pageReloads: Record<string, number>
+  /** Refreshes the sidebar and open panes after a run saved pages. */
+  reloadSavedPages: (saved: SavedPage[]) => Promise<void>
   changePageType: (id: string, type: PageType) => Promise<void>
   selectFolder: (spaceId: string, folderId: string | null) => void
   createSpace: (name: string) => Promise<void>
-  createFolder: (spaceId: string, name: string, parentId?: string | null) => Promise<void>
+  /** Resolves to the new folder's id, or null when it could not be made. */
+  createFolder: (spaceId: string, name: string, parentId?: string | null) => Promise<string | null>
   /** The new page, or null (after showing why) when it could not be made. */
   createPage: (
     spaceId: string,
@@ -144,10 +218,14 @@ type WorkspaceContextValue = {
     options?: SelectPageOptions
   ) => Promise<Page | null>
   importCsv: (spaceId: string, options?: SelectPageOptions) => Promise<void>
+  /** Reloads a space's sidebar tree, e.g. after a page was made outside these actions. */
+  refreshTree: (spaceId: string) => Promise<SpaceTree | null>
   pasteJsonFromClipboard: (spaceId: string, options?: SelectPageOptions) => Promise<void>
   duplicateSpace: (id: string) => Promise<void>
-  duplicateFolder: (id: string) => Promise<void>
-  duplicatePage: (id: string) => Promise<void>
+  /** Copies a folder next to itself, or to `place` (a paste). Resolves to the copy's id. */
+  duplicateFolder: (id: string, place?: Place) => Promise<string | null>
+  /** Copies a page next to itself, or puts it at `place` (a paste). Opens it unless pasted. */
+  duplicatePage: (id: string, place?: Place, open?: boolean) => Promise<string | null>
   renameSpace: (id: string, name: string) => Promise<void>
   renameFolder: (id: string, name: string) => Promise<void>
   /** False (after showing why) when the title was not saved. */
@@ -174,6 +252,15 @@ type WorkspaceContextValue = {
   deleteSpace: (id: string) => Promise<void>
   deleteFolder: (id: string) => Promise<void>
   deletePage: (id: string) => Promise<void>
+  tools: WorkspaceTools
+  /**
+   * Adds a step to the sidebar's undo history. Call it after the change has landed, with
+   * `undo`/`redo` that call the RPCs directly (not the workspace actions, which record again)
+   * and throw when they cannot apply. See `lib/tree-actions.ts` for examples.
+   */
+  record: (action: TreeAction) => void
+  undoTree: () => Promise<HistoryResult>
+  redoTree: () => Promise<HistoryResult>
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null)
@@ -213,6 +300,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
   const writes = useRef(new Map<string, Promise<void>>())
   const selecting = useRef(0)
   const booted = useRef(false)
+  const history = useMemo(() => createTreeHistory(), [])
+  /** The step each created page recorded, so an Undo on its toast takes that step back. */
+  const appeared = useRef(new Map<string, TreeAction>())
 
   const setPageRunning = useCallback((id: string, running: boolean) => {
     setRunningPageIds((current) => {
@@ -376,6 +466,29 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
     return { list, trees: nextTrees }
   }, [commitTrees])
 
+  const record = useCallback((action: TreeAction) => history.record(action), [history])
+
+  /** Steps the sidebar's history and says what happened in a short toast. */
+  const stepTree = useCallback(
+    async (direction: 'undo' | 'redo', entry?: TreeAction): Promise<HistoryResult> => {
+      const result = entry
+        ? await history.undoEntry(entry)
+        : await (direction === 'undo' ? history.undo() : history.redo())
+      const id = 'paper-tree-history'
+      if (result.status === 'empty') {
+        if (!entry) toast(direction === 'undo' ? 'Nothing to undo' : 'Nothing to redo', { id })
+      } else if (result.status === 'dropped') {
+        toast(`Could not ${direction} that. ${result.reason}`, { id })
+      } else {
+        toast(`${direction === 'undo' ? 'Undone' : 'Redone'}: ${result.action.label}`, { id })
+      }
+      return result
+    },
+    [history]
+  )
+  const undoTree = useCallback(() => stepTree('undo'), [stepTree])
+  const redoTree = useCallback(() => stepTree('redo'), [stepTree])
+
   const openDesk = useCallback(() => {
     const host = hostSpace()
     const desk = buildDeskPage(host)
@@ -442,12 +555,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
             ? nextSpaceId
             : hostSpace()
         if (!host) return
-        const nextTabs = placeTab(GUIDE_PAGE_ID, host, newTab)
-        const guide = buildGuidePage(host)
+        const guide = buildGuidePage(host, id)
+        const nextTabs = placeTab(id, host, newTab)
         storePage(guide)
         rememberGuideData(host)
         showPage(guide)
-        window.localStorage.setItem(PAGE_KEY, GUIDE_PAGE_ID)
+        if (besideRef.current?.pageId === id) commitBeside(null)
+        window.localStorage.setItem(PAGE_KEY, id)
         commitTabs(nextTabs)
         return
       }
@@ -458,6 +572,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       const block = parseBlockPageId(id)
       if (block) {
         let parent = pagesByIdRef.current[block.pageId]
+        if (!parent && isGuidePageId(block.pageId)) {
+          const host = hostSpace()
+          parent = buildGuidePage(host, block.pageId)
+          storePage(parent)
+          rememberGuideData(host)
+        }
         if (!parent) {
           await writes.current.get(block.pageId)
           parent = await api.pages.get({ id: block.pageId })
@@ -523,10 +643,17 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
     [openPage]
   )
 
+  /** Home from a Guide page; else the Guide tab already open; else the home in a new tab. */
   const openGuide = useCallback(() => {
     const host = hostSpace()
     if (!host) return
-    void selectPage(GUIDE_PAGE_ID, host, { newTab: true })
+    const active = pageRef.current
+    if (active && isGuidePageId(active.id)) {
+      void selectPage(GUIDE_PAGE_ID, active.spaceId)
+      return
+    }
+    const open = tabsRef.current.find((tab) => isGuidePageId(tab.pageId))
+    void selectPage(open?.pageId ?? GUIDE_PAGE_ID, open?.spaceId ?? host, { newTab: !open })
   }, [hostSpace, selectPage])
 
   const openRunBlock = useCallback(
@@ -626,6 +753,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
     [commitBeside, commitTabs, dropPages, hostSpace, openDesk]
   )
 
+  const effects = useMemo<TreeEffects>(
+    () => ({ api, refreshTree, refreshSpaces, storeMeta, forgetPages }),
+    [forgetPages, refreshSpaces, refreshTree, storeMeta]
+  )
+
   const closeTab = useCallback(
     (pageId: string) => {
       if (isDeskPageId(pageId)) return
@@ -686,8 +818,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         // Tabs of trashed or missing pages would open a blank or editable trashed page.
         const usable = (tab: TabRef): boolean => {
           if (isDeskPageId(tab.pageId)) return false
-          if (isGuidePageId(tab.pageId)) return true
           const pageId = parseBlockPageId(tab.pageId)?.pageId ?? tab.pageId
+          if (isGuidePageId(pageId)) return isKnownGuidePage(pageId)
           if (isGuideDataPageId(pageId)) return known(tab.spaceId)
           const state = pageState(nextTrees, pageId)
           return state === 'live' || state === 'archived'
@@ -730,15 +862,19 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
           !isDeskPageId(mainId) &&
           storedBeside.pageId !== mainId &&
           !isDeskPageId(storedBeside.pageId) &&
-          !isGuidePageId(storedBeside.pageId) &&
           !isBlockPageId(storedBeside.pageId) &&
           known(storedBeside.spaceId) &&
-          pageState(nextTrees, storedBeside.pageId) === 'live'
-        const loaded = besideOk
-          ? await api.pages.get({ id: storedBeside.pageId }).catch(() => null)
-          : null
+          (isGuidePageId(storedBeside.pageId)
+            ? isKnownGuidePage(storedBeside.pageId)
+            : pageState(nextTrees, storedBeside.pageId) === 'live')
+        const loaded = !besideOk
+          ? null
+          : isGuidePageId(storedBeside.pageId)
+            ? buildGuidePage(storedBeside.spaceId, storedBeside.pageId)
+            : await api.pages.get({ id: storedBeside.pageId }).catch(() => null)
         if (storedBeside && loaded && !loaded.archived && !loaded.deletedAt) {
           storePage(loaded)
+          if (isGuidePageId(loaded.id)) rememberGuideData(loaded.spaceId)
           commitBeside(storedBeside)
           if (tabsRef.current.some((tab) => tab.pageId === storedBeside.pageId)) {
             commitTabs(
@@ -765,6 +901,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
     openDesk,
     openPage,
     refreshSpaces,
+    rememberGuideData,
     storePage
   ])
 
@@ -806,11 +943,20 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         })
         enterSpace(nextSpaceId, folder.id)
         await refreshTree(nextSpaceId)
+        record(
+          folderAppearedAction(effects, {
+            id: folder.id,
+            spaceId: nextSpaceId,
+            label: `Create ${quoted(name)}`
+          })
+        )
+        return folder.id
       } catch (cause) {
         showError(errorText(cause, 'Could not create the folder'))
+        return null
       }
     },
-    [enterSpace, folderHere, refreshTree]
+    [effects, enterSpace, folderHere, record, refreshTree]
   )
 
   const createPage = useCallback(
@@ -834,11 +980,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not create the page'))
         return null
       }
+      const action = pageAppearedAction(effects, {
+        id: created.id,
+        spaceId: nextSpaceId,
+        label: `Create ${quoted(created.title)}`
+      })
+      record(action)
+      appeared.current.set(created.id, action)
       await refreshTree(nextSpaceId)
       await selectPage(created.id, nextSpaceId, options)
       return created
     },
-    [folderHere, refreshTree, selectPage]
+    [effects, folderHere, record, refreshTree, selectPage]
   )
 
   const importCsv = useCallback(
@@ -873,61 +1026,99 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
   )
 
   const duplicateFolder = useCallback(
-    async (id: string) => {
-      const space = spaceOfFolder(treesRef.current, id)
+    async (id: string, place?: Place): Promise<string | null> => {
+      const found = findFolderNode(treesRef.current, id)
+      const space = found?.spaceId
       try {
-        const copy = await api.folders.duplicate({ id })
-        if (!space) return
+        const copy = await api.folders.duplicate(
+          place ? { id, parentId: place.parent, beforeId: place.beforeId } : { id }
+        )
+        if (!space) return copy.id
+        record(
+          folderAppearedAction(effects, {
+            id: copy.id,
+            spaceId: space,
+            label: `${place ? 'Paste' : 'Duplicate'} ${quoted(found.folder.name)}`
+          })
+        )
         await refreshTree(space)
         enterSpace(space, copy.id)
+        return copy.id
       } catch (cause) {
         showError(errorText(cause, 'Could not duplicate the folder'))
+        return null
       }
     },
-    [enterSpace, refreshTree]
+    [effects, enterSpace, record, refreshTree]
   )
 
   const duplicatePage = useCallback(
-    async (id: string) => {
+    async (id: string, place?: Place, open = !place): Promise<string | null> => {
+      const title = findAnyPage(treesRef.current, id)?.page.title ?? ''
       let copy: Page
       try {
-        copy = await api.pages.duplicate({ id })
+        copy = await api.pages.duplicate(
+          place ? { id, folderId: place.parent, beforeId: place.beforeId } : { id }
+        )
       } catch (cause) {
         showError(errorText(cause, 'Could not duplicate the page'))
-        return
+        return null
       }
+      record(
+        pageAppearedAction(effects, {
+          id: copy.id,
+          spaceId: copy.spaceId,
+          label: `${place ? 'Paste' : 'Duplicate'} ${quoted(displayTitle(title))}`
+        })
+      )
       await refreshTree(copy.spaceId)
-      await selectPage(copy.id, copy.spaceId)
+      if (open) await selectPage(copy.id, copy.spaceId)
+      return copy.id
     },
-    [refreshTree, selectPage]
+    [effects, record, refreshTree, selectPage]
   )
 
   const renameSpace = useCallback(
     async (id: string, name: string) => {
       if (tooLong(name, NAME_MAX, 'Space names')) return
+      const from = spacesRef.current.find((space) => space.id === id)?.name
       try {
         await api.spaces.update({ id, name })
+        if (from !== undefined && from !== name) {
+          record(renameSpaceAction(effects, { id, from, to: name }))
+        }
         await refreshSpaces()
       } catch (cause) {
         showError(errorText(cause, 'Could not rename the space'))
       }
     },
-    [refreshSpaces]
+    [effects, record, refreshSpaces]
   )
 
   const renameFolder = useCallback(
     async (id: string, name: string) => {
       if (tooLong(name, NAME_MAX, 'Folder names')) return
-      const space = spaceOfFolder(treesRef.current, id) ?? spaceIdRef.current
+      const found = findFolderNode(treesRef.current, id)
+      const space = found?.spaceId ?? spaceIdRef.current
       try {
         await api.folders.update({ id, name })
       } catch (cause) {
         showError(errorText(cause, 'Could not rename the folder'))
         return
       }
+      if (found && found.folder.name !== name) {
+        record(
+          renameFolderAction(effects, {
+            id,
+            spaceId: found.spaceId,
+            from: found.folder.name,
+            to: name
+          })
+        )
+      }
       if (space) await refreshTree(space)
     },
-    [refreshTree]
+    [effects, record, refreshTree]
   )
 
   const renamePage = useCallback(
@@ -935,6 +1126,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       if (isLockedPageId(id)) return false
       const next = title.trim()
       if (!next || tooLong(next, PAGE_TITLE_MAX, 'Titles')) return false
+      const from = findAnyPage(treesRef.current, id)?.page.title ?? pagesByIdRef.current[id]?.title
       let updated: Page
       try {
         updated = await api.pages.update({ id, title: next })
@@ -942,11 +1134,21 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not rename the page'))
         return false
       }
+      if (from !== undefined && from !== updated.title) {
+        record(
+          renamePageAction(effects, {
+            id,
+            spaceId: updated.spaceId,
+            from,
+            to: updated.title
+          })
+        )
+      }
       storeMeta(updated)
       await refreshTree(updated.spaceId)
       return true
     },
-    [refreshTree, storeMeta]
+    [effects, record, refreshTree, storeMeta]
   )
 
   const savePageContent = useCallback(
@@ -987,14 +1189,27 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
 
   const updateSpaceAppearance = useCallback(
     async (id: string, appearance: { icon: IconName; iconColor: IconColorId }) => {
+      const space = spacesRef.current.find((item) => item.id === id)
       try {
         await api.spaces.update({ id, ...appearance })
+        if (space) {
+          record(
+            appearanceAction(effects, {
+              kind: 'space',
+              id,
+              spaceId: id,
+              name: space.name,
+              from: space,
+              to: appearance
+            })
+          )
+        }
         await refreshSpaces()
       } catch (cause) {
         showError(errorText(cause, 'Could not change the icon'))
       }
     },
-    [refreshSpaces]
+    [effects, record, refreshSpaces]
   )
 
   const setSpaceSecretsExposed = useCallback(
@@ -1011,21 +1226,35 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
 
   const updateFolderAppearance = useCallback(
     async (id: string, appearance: { icon: IconName; iconColor: IconColorId }) => {
-      const space = spaceOfFolder(treesRef.current, id) ?? spaceIdRef.current
+      const found = findFolderNode(treesRef.current, id)
+      const space = found?.spaceId ?? spaceIdRef.current
       try {
         await api.folders.update({ id, ...appearance })
       } catch (cause) {
         showError(errorText(cause, 'Could not change the icon'))
         return
       }
+      if (found) {
+        record(
+          appearanceAction(effects, {
+            kind: 'folder',
+            id,
+            spaceId: found.spaceId,
+            name: found.folder.name,
+            from: found.folder,
+            to: appearance
+          })
+        )
+      }
       if (space) await refreshTree(space)
     },
-    [refreshTree]
+    [effects, record, refreshTree]
   )
 
   const updatePageAppearance = useCallback(
     async (id: string, appearance: { icon: IconName; iconColor: IconColorId }) => {
       if (isLockedPageId(id)) return
+      const before = findAnyPage(treesRef.current, id)?.page ?? pagesByIdRef.current[id]
       let updated: Page
       try {
         updated = await api.pages.update({ id, ...appearance })
@@ -1033,10 +1262,22 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not change the icon'))
         return
       }
+      if (before) {
+        record(
+          appearanceAction(effects, {
+            kind: 'page',
+            id,
+            spaceId: updated.spaceId,
+            name: displayTitle(updated.title),
+            from: before,
+            to: appearance
+          })
+        )
+      }
       storeMeta(updated)
       await refreshTree(updated.spaceId)
     },
-    [refreshTree, storeMeta]
+    [effects, record, refreshTree, storeMeta]
   )
 
   const deleteSpace = useCallback(
@@ -1047,6 +1288,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not delete the space'))
         return
       }
+      history.forget((action) => action.spaceId === id)
       let list = spacesRef.current.filter((space) => space.id !== id)
       try {
         list = (await refreshSpaces()).list
@@ -1080,6 +1322,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       commitTabs,
       dropPages,
       enterSpace,
+      history,
       openDesk,
       refreshSpaces,
       storePage
@@ -1092,17 +1335,22 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       const space = spaceOfFolder(before, id)
       const trashed = pagesInFolder(before, id)
       const selected = activeFolderRef.current
+      const name = findFolderNode(before, id)?.folder.name ?? ''
+      let snapshot: TrashedFolder
       try {
-        await api.folders.delete({ id })
+        snapshot = await api.folders.delete({ id })
       } catch (cause) {
         showError(errorText(cause, 'Could not delete the folder'))
         return
       }
+      const action = trashFolderAction(effects, { snapshot, name })
+      record(action)
       if (selected && folderWithin(before, id, selected)) setFolder(null)
       forgetPages(trashed)
       if (space) await refreshTree(space)
+      showUndo(`Moved ${quoted(name)} to the trash`, () => void stepTree('undo', action))
     },
-    [forgetPages, refreshTree, setFolder]
+    [effects, forgetPages, record, refreshTree, setFolder, stepTree]
   )
 
   const archivePage = useCallback(
@@ -1115,10 +1363,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not archive the page'))
         return
       }
+      record(
+        archiveAction(effects, {
+          id,
+          spaceId: updated.spaceId,
+          title: displayTitle(updated.title),
+          archived: true
+        })
+      )
       forgetPages([id])
       await refreshTree(updated.spaceId)
     },
-    [forgetPages, refreshTree]
+    [effects, forgetPages, record, refreshTree]
   )
 
   const unarchivePage = useCallback(
@@ -1130,10 +1386,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not unarchive the page'))
         return
       }
+      record(
+        archiveAction(effects, {
+          id,
+          spaceId: updated.spaceId,
+          title: displayTitle(updated.title),
+          archived: false
+        })
+      )
       storeMeta(updated)
       await refreshTree(updated.spaceId)
     },
-    [refreshTree, storeMeta]
+    [effects, record, refreshTree, storeMeta]
   )
 
   const restorePage = useCallback(
@@ -1145,10 +1409,17 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not restore the page'))
         return
       }
+      record(
+        pageAppearedAction(effects, {
+          id,
+          spaceId: updated.spaceId,
+          label: `Restore ${quoted(displayTitle(updated.title))}`
+        })
+      )
       storeMeta(updated)
       await refreshTree(updated.spaceId)
     },
-    [refreshTree, storeMeta]
+    [effects, record, refreshTree, storeMeta]
   )
 
   const purgePage = useCallback(
@@ -1212,6 +1483,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
   const updatePageFlags = useCallback(
     async (id: string, flags: { locked?: boolean; spellcheck?: boolean }) => {
       if (isLockedPageId(id)) return
+      const wasLocked = findAnyPage(treesRef.current, id)?.page.locked
       let updated: Page
       try {
         updated = await api.pages.update({ id, ...flags })
@@ -1219,11 +1491,21 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         showError(errorText(cause, 'Could not update the page'))
         return
       }
+      if (flags.locked !== undefined && wasLocked !== undefined && wasLocked !== updated.locked) {
+        record(
+          lockAction(effects, {
+            id,
+            spaceId: updated.spaceId,
+            title: displayTitle(updated.title),
+            locked: updated.locked
+          })
+        )
+      }
       storeMeta(updated)
       // The tree's lock flag drives its menus and drag; refresh it so they follow at once.
       await refreshTree(updated.spaceId)
     },
-    [refreshTree, storeMeta]
+    [effects, record, refreshTree, storeMeta]
   )
 
   const restorePageVersion = useCallback(
@@ -1240,6 +1522,30 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       return updated
     },
     [queueWrite, refreshTree, storePage]
+  )
+
+  const [pageReloads, setPageReloads] = useState<Record<string, number>>({})
+  const reloadSavedPages = useCallback(
+    async (saved: SavedPage[]) => {
+      for (const space of new Set(saved.map((item) => item.spaceId))) await refreshTree(space)
+      const cached = saved.filter((item) => item.id in pagesByIdRef.current)
+      const fresh = await Promise.all(
+        cached.map((item) => api.pages.get({ id: item.id }).catch(() => null))
+      )
+      const bumped: string[] = []
+      for (const next of fresh) {
+        if (!next) continue
+        storePage(next)
+        bumped.push(next.id)
+      }
+      if (bumped.length === 0) return
+      setPageReloads((counts) => {
+        const out = { ...counts }
+        for (const id of bumped) out[id] = (out[id] ?? 0) + 1
+        return out
+      })
+    },
+    [refreshTree, storePage]
   )
 
   const changePageType = useCallback(
@@ -1262,17 +1568,29 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
     async (id: string) => {
       const space =
         spaceOfPage(treesRef.current, id) ?? pagesByIdRef.current[id]?.spaceId ?? spaceIdRef.current
+      const before = findAnyPage(treesRef.current, id)?.page ?? pagesByIdRef.current[id]
       try {
         await api.pages.delete({ id })
       } catch (cause) {
         showError(errorText(cause, 'Could not move the page to the trash'))
         return
       }
+      const action =
+        before && space
+          ? trashPageAction(effects, {
+              id,
+              spaceId: space,
+              title: displayTitle(before.title),
+              archived: before.archived,
+              updatedAt: before.updatedAt
+            })
+          : null
+      if (action) record(action)
       forgetPages([id])
       if (space) await refreshTree(space)
-      showUndo('Moved to trash', () => restorePage(id))
+      showUndo('Moved to trash', () => (action ? void stepTree('undo', action) : restorePage(id)))
     },
-    [forgetPages, refreshTree, restorePage]
+    [effects, forgetPages, record, refreshTree, restorePage, stepTree]
   )
 
   const pasteJsonFromClipboard = useCallback(
@@ -1296,7 +1614,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         clearError()
         showUndo(
           asText ? 'Pasted as text into a new JSON page' : 'Pasted into a new JSON page',
-          () => deletePage(created.id)
+          () => {
+            const action = appeared.current.get(created.id)
+            return action ? void stepTree('undo', action) : deletePage(created.id)
+          }
         )
       }
       const pasted = await resolveJsonPaste(raw, preview, {
@@ -1307,16 +1628,21 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       })
       if (pasted) await create(pasted.text, pasted.asText)
     },
-    [createPage, deletePage, preview]
+    [createPage, deletePage, preview, stepTree]
   )
 
   const openBeside = useCallback(
     async (id: string, nextSpaceId: string) => {
-      if (isDeskPageId(id) || isGuidePageId(id) || isBlockPageId(id)) return
+      if (isDeskPageId(id) || isBlockPageId(id)) return
       const main = pageRef.current
       // A block page and its own page side by side would both write the same document.
       if (main?.id === id || parseBlockPageId(main?.id ?? '')?.pageId === id) return
-      if (!pagesByIdRef.current[id]) {
+      if (isGuidePageId(id)) {
+        if (!isKnownGuidePage(id)) return
+        const guide = buildGuidePage(nextSpaceId || hostSpace(), id)
+        storePage(guide)
+        rememberGuideData(guide.spaceId)
+      } else if (!pagesByIdRef.current[id]) {
         try {
           storePage(await api.pages.get({ id }))
         } catch (cause) {
@@ -1335,7 +1661,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
         )
       }
     },
-    [commitBeside, commitTabs, storePage]
+    [commitBeside, commitTabs, hostSpace, rememberGuideData, storePage]
   )
 
   const closeBeside = useCallback(() => commitBeside(null), [commitBeside])
@@ -1362,32 +1688,272 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
     }
   }, [enterSpace, openSpace, refreshSpaces])
 
+  /** Records a move once the tree shows where it landed; a move that changed nothing is not one. */
+  const recordMove = useCallback(
+    (kind: 'page' | 'folder', id: string, space: string, from: Place | null, after: SpaceTree) => {
+      const to = placeOf(after, kind, id)
+      if (!from || !to || (from.parent === to.parent && from.beforeId === to.beforeId)) return
+      const name =
+        kind === 'page'
+          ? displayTitle(findAnyPage(treesRef.current, id)?.page.title ?? '')
+          : (findFolderNode(treesRef.current, id)?.folder.name ?? '')
+      record(moveAction(effects, { kind, id, spaceId: space, name, from, to }))
+    },
+    [effects, record]
+  )
+
   const movePage = useCallback(
     async (input: { id: string; folderId?: string | null; beforeId?: string | null }) => {
       const space = spaceOfPage(treesRef.current, input.id) ?? spaceIdRef.current
+      const tree = space ? treesRef.current[space] : undefined
+      const from = tree ? placeOf(tree, 'page', input.id) : null
       try {
         await api.pages.move(input)
       } catch (cause) {
         showError(errorText(cause, 'Could not move the page'))
-        return
+        return false
       }
-      if (space) await refreshTree(space)
+      const after = space ? await refreshTree(space) : null
+      if (space && after) recordMove('page', input.id, space, from, after)
+      return true
     },
-    [refreshTree]
+    [recordMove, refreshTree]
   )
 
   const moveFolder = useCallback(
     async (input: { id: string; parentId?: string | null; beforeId?: string | null }) => {
       const space = spaceOfFolder(treesRef.current, input.id) ?? spaceIdRef.current
+      const tree = space ? treesRef.current[space] : undefined
+      const from = tree ? placeOf(tree, 'folder', input.id) : null
       try {
         await api.folders.move(input)
       } catch (cause) {
         showError(errorText(cause, 'Could not move the folder'))
+        return false
+      }
+      const after = space ? await refreshTree(space) : null
+      if (space && after) recordMove('folder', input.id, space, from, after)
+      return true
+    },
+    [recordMove, refreshTree]
+  )
+
+  const closeTabs = useCallback(
+    (ids: string[], focus?: string) => {
+      const drop = new Set(ids.filter((id) => !isDeskPageId(id)))
+      if (drop.size === 0) return
+      const current = tabsRef.current
+      const host =
+        spaceIdRef.current ?? current.find((tab) => !isDeskPageId(tab.pageId))?.spaceId ?? ''
+      const nextTabs = pinDesk(
+        current.filter((tab) => !drop.has(tab.pageId)),
+        host
+      )
+      commitTabs(nextTabs)
+      dropPages([...drop])
+      const viewing = pageRef.current?.id
+      const besideId = besideRef.current?.pageId
+      if (besideId && (drop.has(besideId) || (viewing && drop.has(viewing)))) commitBeside(null)
+      if (!viewing || !drop.has(viewing)) return
+      const fallback =
+        nextTabs.find((tab) => tab.pageId === focus) ??
+        nextTabs.find((tab) => !isDeskPageId(tab.pageId))
+      if (!fallback) {
+        openDesk()
         return
       }
-      if (space) await refreshTree(space)
+      void openPage(fallback.pageId, fallback.spaceId).catch((cause: unknown) => {
+        showError(errorText(cause, 'Could not open the page'))
+        openDesk()
+      })
     },
-    [refreshTree]
+    [commitBeside, commitTabs, dropPages, openDesk, openPage]
+  )
+
+  const convertPage = useCallback(
+    async (id: string, to: PageType): Promise<Page | null> => {
+      try {
+        await flushPage(id)
+        await writes.current.get(id)
+      } catch {
+        // The failed save has already said why.
+        return null
+      }
+      let copy: Page
+      try {
+        if (isGuideDataPageId(id)) {
+          const host = hostSpace()
+          const source = buildGuideDataPages(host).find((item) => item.id === id)
+          if (!source) throw new Error('This page is no longer there.')
+          copy = await api.pages.create({
+            spaceId: host,
+            folderId: null,
+            type: to,
+            title: `${source.title} copy`,
+            content: convertPageContent(source.type, to, source.content)
+          })
+        } else {
+          copy = await api.pages.convert({ id, to })
+        }
+      } catch (cause) {
+        showError(errorText(cause, 'Could not convert the page'))
+        return null
+      }
+      clearError()
+      await refreshTree(copy.spaceId)
+      record(
+        pageAppearedAction(effects, {
+          id: copy.id,
+          spaceId: copy.spaceId,
+          label: `Convert to ${quoted(copy.title)}`
+        })
+      )
+      await selectPage(copy.id, copy.spaceId)
+      return copy
+    },
+    [effects, hostSpace, record, refreshTree, selectPage]
+  )
+
+  const movePageTo = useCallback(
+    async (id: string, folderId: string | null) => {
+      const from =
+        collectPages(treesRef.current).find((hit) => hit.page.id === id)?.page.folderId ??
+        pagesByIdRef.current[id]?.folderId ??
+        null
+      if (!(await movePage({ id, folderId }))) return null
+      clearError()
+      if (pagesByIdRef.current[id]) patchPage(id, { folderId })
+      return { id, from, to: folderId }
+    },
+    [movePage, patchPage]
+  )
+
+  const moveFolderTo = useCallback(
+    async (id: string, parentId: string | null) => {
+      const space = spaceOfFolder(treesRef.current, id)
+      const from = space ? (findFolder(treesRef.current[space], id)?.parentId ?? null) : null
+      if (!(await moveFolder({ id, parentId }))) return null
+      clearError()
+      return { id, from, to: parentId }
+    },
+    [moveFolder]
+  )
+
+  const importFiles = useCallback(
+    async (nextSpaceId: string, folderId: string | null | undefined, picked: PickedFiles) => {
+      const target = folderId !== undefined ? folderId : folderHere(nextSpaceId)
+      const created: Page[] = []
+      const skipped: SkippedFile[] = [...picked.skipped]
+      for (const file of picked.files) {
+        const plan = planImport({ name: file.name, text: file.content })
+        if (!plan.ok) {
+          skipped.push({ name: file.name, reason: plan.reason })
+          continue
+        }
+        let content: string | null = plan.page.content
+        if (plan.page.json) content = await jsonFileContent(content, preview)
+        if (content == null) {
+          skipped.push({ name: file.name, reason: 'Cancelled.' })
+          continue
+        }
+        try {
+          created.push(
+            await api.pages.create({
+              spaceId: nextSpaceId,
+              folderId: target,
+              type: plan.page.type,
+              title: plan.page.title,
+              content
+            })
+          )
+        } catch (cause) {
+          skipped.push({ name: file.name, reason: errorText(cause, 'Could not be saved.') })
+        }
+      }
+      if (created.length > 0) {
+        await refreshTree(nextSpaceId)
+        record(
+          groupActions(
+            created.length === 1
+              ? `Import ${quoted(created[0].title)}`
+              : `Import ${created.length} files`,
+            created.map((page) =>
+              pageAppearedAction(effects, { id: page.id, spaceId: nextSpaceId, label: '' })
+            ),
+            { spaceId: nextSpaceId }
+          )
+        )
+        openSpace(nextSpaceId)
+        await selectPage(created[0].id, nextSpaceId)
+      }
+      reportImport(created.length, skipped)
+      return { created, skipped }
+    },
+    [effects, folderHere, openSpace, preview, record, refreshTree, selectPage]
+  )
+
+  const importFromDialog = useCallback(
+    async (nextSpaceId: string, folderId?: string | null) => {
+      let picked: PickedFiles | null
+      try {
+        picked = await api.app.pickFiles()
+      } catch (cause) {
+        showError(errorText(cause, 'Could not read the files'))
+        return null
+      }
+      if (!picked) return null
+      return importFiles(nextSpaceId, folderId, picked)
+    },
+    [importFiles]
+  )
+
+  const createPageFromClipboard = useCallback(
+    async (nextSpaceId: string, options?: SelectPageOptions): Promise<Page | null> => {
+      let raw: string
+      try {
+        raw = await navigator.clipboard.readText()
+      } catch (cause) {
+        showError(errorText(cause, 'Could not read the clipboard'))
+        return null
+      }
+      const plan = planClipboardPage(raw)
+      if (!plan) {
+        showError('The clipboard is empty.')
+        return null
+      }
+      const content = plan.json ? await jsonFileContent(plan.content, preview) : plan.content
+      if (content == null) return null
+      const created = await createPage(nextSpaceId, plan.type, plan.title, content, options)
+      if (!created) return null
+      clearError()
+      showUndo(
+        `Made a ${PAGE_TYPE_NAMES[plan.type]} page from the clipboard`,
+        () => void stepTree('undo')
+      )
+      return created
+    },
+    [createPage, preview, stepTree]
+  )
+
+  const tools = useMemo<WorkspaceTools>(
+    () => ({
+      closeTabs,
+      convertPage,
+      movePageTo,
+      moveFolderTo,
+      importFiles,
+      importFromDialog,
+      createPageFromClipboard
+    }),
+    [
+      closeTabs,
+      convertPage,
+      createPageFromClipboard,
+      importFiles,
+      importFromDialog,
+      moveFolderTo,
+      movePageTo
+    ]
   )
 
   const value = useMemo<WorkspaceContextValue>(
@@ -1431,6 +1997,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       flushSave,
       updatePageFlags,
       restorePageVersion,
+      pageReloads,
+      reloadSavedPages,
       archivePage,
       unarchivePage,
       changePageType,
@@ -1438,6 +2006,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       createSpace,
       createFolder,
       createPage,
+      refreshTree,
       importCsv,
       pasteJsonFromClipboard,
       duplicateSpace,
@@ -1457,7 +2026,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       deletePage,
       runningPageIds,
       setPageRunning,
-      preserveEditorFocus
+      preserveEditorFocus,
+      tools,
+      record,
+      undoTree,
+      redoTree
     }),
     [
       activeFolderId,
@@ -1468,6 +2041,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       closeTab,
       createFolder,
       createPage,
+      refreshTree,
       createSpace,
       deleteFolder,
       deletePage,
@@ -1480,6 +2054,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       flushSave,
       updatePageFlags,
       restorePageVersion,
+      pageReloads,
+      reloadSavedPages,
       importBackup,
       importCsv,
       pasteJsonFromClipboard,
@@ -1524,11 +2100,20 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }): 
       purgePage,
       pinnedTabIds,
       togglePinTab,
-      unarchivePage
+      unarchivePage,
+      tools,
+      record,
+      undoTree,
+      redoTree
     ]
   )
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>
+}
+
+/** The workspace, or null outside it (the pop-out output window). */
+export function useOptionalWorkspace(): WorkspaceContextValue | null {
+  return useContext(WorkspaceContext)
 }
 
 export function useWorkspace(): WorkspaceContextValue {

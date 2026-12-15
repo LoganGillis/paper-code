@@ -1,0 +1,13 @@
+/* The sidebar tree: focus, selection, and keyboard states. */
+
+.paper-tree .tree-row {
+  outline: none;
+}
+
+.paper-tree .tree-row:focus-visible {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ring) 70%, transparent);
+}
+
+.paper-tree .tree-row[data-cut] {
+  opacity: 0.45;
+}

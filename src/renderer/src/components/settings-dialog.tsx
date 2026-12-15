@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Check } from 'lucide-react'
+import { Check, Keyboard } from 'lucide-react'
 import type { UpdateStatus } from '@shared/api'
 import { useTheme, type ThemePreference } from '@/components/theme-provider'
 import { Button } from '@/components/ui/button'
@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dialog'
 import { errorText, showError } from '@/lib/notify'
 import { api } from '@/lib/rpc'
+import { openToolDialog } from '@/lib/tool-dialogs'
 import { useWorkspace } from '@/lib/workspace'
 
 const THEME_OPTIONS: Array<{ id: ThemePreference; label: string; hint: string }> = [
@@ -86,6 +87,29 @@ export function SettingsDialog({
               </Button>
             ))}
           </div>
+        </section>
+
+        <section className="mt-6">
+          <h3 className="mb-2 text-[11px] font-medium tracking-[0.14em] text-muted-foreground uppercase">
+            Keyboard
+          </h3>
+          <Button
+            type="button"
+            variant="ghost"
+            className="h-auto w-full justify-between px-3 py-2 text-left"
+            onClick={() => {
+              onOpenChange(false)
+              openToolDialog({ kind: 'shortcuts' })
+            }}
+          >
+            <span>
+              <span className="block text-sm font-medium">Keyboard shortcuts</span>
+              <span className="block text-xs font-normal text-muted-foreground">
+                Every key Paper answers to
+              </span>
+            </span>
+            <Keyboard className="size-4 text-muted-foreground" />
+          </Button>
         </section>
 
         <section className="mt-6">

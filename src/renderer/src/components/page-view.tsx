@@ -1,54 +1,47 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorView } from '@codemirror/view'
 import { toast } from 'sonner'
-import {
-  ArrowLeft,
-  Braces,
-  ChartColumn,
-  ClipboardPaste,
-  Eraser,
-  PanelBottom,
-  Plus,
-  SquareArrowOutUpRight,
-  Table2,
-  X
-} from 'lucide-react'
+import { ArrowLeft, ImagePlus, Lock, Plus, X } from 'lucide-react'
 import { defaultPageTitle } from '@shared/titles'
 import { ICON_ACCENT } from '@shared/icons'
 import { PAGE_TYPES } from '@shared/page-types'
 import type { Page } from '@shared/api'
 import { useWorkspace } from '@/lib/workspace'
 import { Button } from '@/components/ui/button'
-import { EmptyState } from '@/components/empty-state'
 import { CodeEditor } from '@/components/code-editor'
 import { createDebouncer, type DebouncedSave } from '@/lib/debounced-save'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { PAGE_TITLE_MAX } from '@/lib/pages'
-import { jumpTo, replaceDoc } from '@/lib/editor-jump'
+import { replaceDoc } from '@/lib/editor-jump'
 import { undoWrite } from '@/lib/undo-write'
 import { commitOpenEdits } from '@/lib/open-edits'
-import { resolveJsonFormat, resolveJsonPaste } from '@/lib/json-actions'
+import { resolveJsonPaste } from '@/lib/json-actions'
 import { useJsonPreview } from '@/lib/json-preview'
 import { clearError, errorText, showError, showUndo } from '@/lib/notify'
-import { CsvChart } from '@/components/csv-chart'
-import { CsvEditor } from '@/components/csv-editor'
+import { CsvPane } from '@/components/csv-pane'
+import { JsonPane } from '@/components/json-pane'
 import { IconBadge, IconPicker } from '@/components/icon-picker'
-import { MarkdownEditor } from '@/components/markdown-editor'
+import { MarkdownEditor, type MarkdownEditorApi } from '@/components/markdown-editor'
+import { PageBreadcrumbs } from '@/components/page-breadcrumbs'
+import { CoverPicker, PageCover } from '@/components/page-cover'
+import { docWordCount, editedAgo } from '@/lib/page-meta'
+import { useNow } from '@/lib/use-now'
 import { DeskBlotter } from '@/components/desk-blotter'
+import { GuidePane } from '@/components/guide-pane'
 import { isDeskPageId } from '@/lib/desk'
 import { isGuidePageId } from '@/lib/guide'
 import { blockText, findRunBlock, parseBlockPageId } from '@/lib/run-block'
-import { loadChartSpec, saveChartSpec, type ChartSpec } from '@/lib/chart-data'
 import { clearRunDraft, setRunDraft } from '@/lib/run-drafts'
 import { useRunPage } from '@/lib/run-page'
 import { PageHeader } from '@/components/page-header'
 import { RunButton } from '@/components/run-button'
 import { cn } from '@/lib/utils'
-import { EditorBar, EditorBarButton, Segmented } from '@/components/editor-bar'
+import { EditorBar, Segmented } from '@/components/editor-bar'
 import { PageActions } from '@/components/page-actions'
-import { RunOutput } from '@/components/run-output'
+import { OutputDock } from '@/components/output-panel'
+import { registerPane } from '@/lib/page-panes'
 import { useSavedFlash } from '@/components/saved-flash'
-import { usePopoutOutput } from '@/lib/output-popout'
+import { useRunClock } from '@/lib/run-clock'
 
 function descriptionHasText(content: string): boolean {
   try {
@@ -166,6 +159,28 @@ function useDebouncedSaver(
   return saver
 }
 
+/** "Edited 3 min ago · 512 words" under a Markdown page's title. */
+function PageMeta({ page, locked }: { page: Page; locked: boolean }): React.JSX.Element {
+  const now = useNow(30_000)
+  const words = useMemo(() => docWordCount(page.content), [page.content])
+  return (
+    <p className="paper-page-meta mt-2 mb-5 flex items-center gap-1.5">
+      {locked ? (
+        <>
+          <Lock className="size-3" />
+          <span>Locked</span>
+          <span aria-hidden>·</span>
+        </>
+      ) : null}
+      <span>Edited {editedAgo(page.updatedAt, now)}</span>
+      <span aria-hidden>·</span>
+      <span>
+        {words.toLocaleString()} {words === 1 ? 'word' : 'words'}
+      </span>
+    </p>
+  )
+}
+
 function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.Element {
   const {
     renamePage,
@@ -179,7 +194,8 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
     saveBlockContent,
     flushSave,
     restorePageVersion,
-    createPage
+    createPage,
+    pageReloads
   } = useWorkspace()
   const { flash } = useSavedFlash()
   const preview = useJsonPreview()
@@ -199,12 +215,19 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
     setTitle(next)
   }, [])
   const [restored, setRestored] = useState(0)
+  const [cover, setCover] = useState<string | null>(null)
+  const editorApi = useRef<MarkdownEditorApi>(null)
+  // A script saved over this page: show the stored text, as a restore does.
+  const reloaded = pageReloads[page.id] ?? 0
+  const seenReload = useRef(reloaded)
+  useEffect(() => {
+    if (reloaded === seenReload.current) return
+    seenReload.current = reloaded
+    edit(page.content)
+  }, [edit, page.content, reloaded])
   const runner = useRunPage({ tabId: page.id, shared: true })
   const { run, running } = runner
-  const [consoleHeight, setConsoleHeight] = useState(() => {
-    const stored = Number(window.localStorage.getItem('paper.consoleHeight'))
-    return Number.isFinite(stored) && stored >= 88 ? stored : 144
-  })
+  const { execute, timing } = useRunClock(runner)
   const blockRef = useMemo(() => parseBlockPageId(page.id), [page.id])
   const parentPage = blockRef ? (pagesById[blockRef.pageId] ?? null) : null
   const saveSource = useCallback(
@@ -294,6 +317,16 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
     [edit, flushAll, page.id, restorePageVersion]
   )
 
+  // Menus, tabs, and the palette save this pane's typing before they read or copy the page.
+  useEffect(
+    () =>
+      registerPane(blockRef?.pageId ?? page.id, {
+        flush: flushAll,
+        restoreVersion: blockRef ? undefined : restoreVersion
+      }),
+    [blockRef, flushAll, page.id, restoreVersion]
+  )
+
   const writeJson = useCallback(
     (next: string, message: string) => {
       const previous = sourceRef.current
@@ -346,12 +379,6 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
     if (next != null) writeJson(next.text, next.asText ? 'Pasted as text' : 'Pasted JSON')
   }, [createPage, page.spaceId, preview, writeJson])
 
-  const formatJson = useCallback(async () => {
-    const next = await resolveJsonFormat(sourceRef.current, preview, (offset) =>
-      jumpTo(jsonViewRef.current, offset)
-    )
-    if (next != null) writeJson(next, 'Formatted JSON')
-  }, [preview, writeJson])
   const locked =
     isGuidePageId(page.id) ||
     page.locked ||
@@ -362,10 +389,6 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
   const isCsv = page.type === 'csv'
   const isJson = page.type === 'json'
   const toolPage = PAGE_TYPES[page.type].kind !== 'markdown'
-  const [csvView, setCsvView] = useState<'table' | 'chart'>(() =>
-    window.localStorage.getItem(`paper.csvView.${page.id}`) === 'chart' ? 'chart' : 'table'
-  )
-  const [chartSpec, setChartSpec] = useState<ChartSpec | null>(() => loadChartSpec(page.id))
 
   useEffect(() => {
     if (!active) return
@@ -388,18 +411,6 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
     return () => window.removeEventListener('keydown', onKey)
   }, [active, blockRef, flash, flushAll, flushSave, page.id])
 
-  const output = usePopoutOutput(
-    {
-      key: page.id,
-      title,
-      accent: page.iconColor,
-      run,
-      running
-    },
-    runner.clear
-  )
-
-  const { execute } = runner
   const onRun = useCallback(async () => {
     if (page.type !== 'javascript' && page.type !== 'typescript') return
     await execute({
@@ -412,64 +423,125 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
 
   useEffect(() => () => clearRunDraft(page.id), [page.id])
 
-  return (
-    <article
-      className="accent-select flex h-full min-h-0 flex-col select-text"
-      style={{ '--page-accent': ICON_ACCENT[page.iconColor] } as React.CSSProperties}
+  const accent = { '--page-accent': ICON_ACCENT[page.iconColor] } as React.CSSProperties
+  const breadcrumb = blockRef ? (
+    <button
+      type="button"
+      className="inline-flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground"
+      onClick={() => void selectPage(blockRef.pageId, page.spaceId)}
     >
+      <ArrowLeft className="size-3.5" />
+      {parentPage?.title || 'Back'}
+    </button>
+  ) : isGuidePageId(page.id) ? null : (
+    <PageBreadcrumbs page={page} title={title} />
+  )
+  const iconControl = (size: 'lg' | 'xl'): React.JSX.Element =>
+    locked || blockRef ? (
+      <IconBadge
+        icon={page.icon}
+        color={page.iconColor}
+        className={size === 'xl' ? 'size-14 rounded-xl' : 'size-9'}
+      />
+    ) : (
+      <IconPicker
+        icon={page.icon}
+        color={page.iconColor}
+        size={size}
+        onChange={(appearance) => void updatePageAppearance(page.id, appearance)}
+      />
+    )
+  const titleControl = (className: string): React.JSX.Element =>
+    blockRef || locked ? (
+      <h1 className={cn('w-full truncate', className)}>{page.title}</h1>
+    ) : (
+      <input
+        value={title}
+        aria-label="Page title"
+        className={cn(
+          'w-full min-w-0 bg-transparent outline-none placeholder:text-muted-foreground/50',
+          className
+        )}
+        placeholder="Untitled"
+        maxLength={PAGE_TITLE_MAX}
+        onChange={(event) => typeTitle(event.target.value)}
+        onBlur={() => void commitTitle()}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== 'ArrowDown') return
+          event.preventDefault()
+          event.currentTarget.blur()
+          // Enter goes on to the page's text, as in Notion.
+          if (page.type === 'markdown') editorApi.current?.focusStart()
+        }}
+      />
+    )
+
+  if (page.type === 'markdown') {
+    return (
+      <article className="accent-select flex h-full min-h-0 flex-col select-text" style={accent}>
+        <div className="paper-page-bar flex h-11 shrink-0 items-center gap-2 pr-3 pl-6">
+          <div className="min-w-0 flex-1">{breadcrumb}</div>
+          <PageActions page={page} />
+        </div>
+        <div className="paper-page-scroll min-h-0 flex-1 overflow-auto">
+          {cover ? (
+            <PageCover
+              cover={cover}
+              editable={!locked}
+              onChange={(next) => editorApi.current?.setCover(next)}
+            />
+          ) : null}
+          <div className="w-full max-w-3xl px-10 pr-12 pb-8">
+            <header className={cn('group/header relative px-1', cover ? '-mt-9' : 'pt-10')}>
+              {iconControl('xl')}
+              <div className="flex h-8 items-center gap-1">
+                {!locked && !cover ? (
+                  <CoverPicker current={null} onPick={(next) => editorApi.current?.setCover(next)}>
+                    <button
+                      type="button"
+                      className="paper-header-action opacity-0 group-hover/header:opacity-100 focus-visible:opacity-100"
+                    >
+                      <ImagePlus className="size-3.5" />
+                      Add cover
+                    </button>
+                  </CoverPicker>
+                ) : null}
+              </div>
+              {titleControl(
+                'text-[2.5rem] leading-[1.15] font-bold tracking-[-0.035em] text-foreground'
+              )}
+              <PageMeta page={page} locked={locked} />
+            </header>
+            <MarkdownEditor
+              ref={editorApi}
+              onCover={setCover}
+              content={source}
+              restoreFocus={active && preserveEditorFocus}
+              pageId={page.id}
+              spaceId={page.spaceId}
+              readOnly={locked}
+              spellcheck={page.spellcheck}
+              placeholder={locked ? '' : undefined}
+              onChange={(content) => {
+                edit(content)
+                saveContent(content)
+              }}
+              active={active}
+            />
+          </div>
+        </div>
+      </article>
+    )
+  }
+
+  return (
+    <article className="accent-select flex h-full min-h-0 flex-col select-text" style={accent}>
       <PageHeader
         wide={toolPage}
-        icon={
-          locked || blockRef ? (
-            <IconBadge icon={page.icon} color={page.iconColor} className="size-9" />
-          ) : (
-            <IconPicker
-              icon={page.icon}
-              color={page.iconColor}
-              size="lg"
-              onChange={(appearance) => void updatePageAppearance(page.id, appearance)}
-            />
-          )
-        }
-        breadcrumb={
-          blockRef ? (
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 text-[13px] text-muted-foreground hover:text-foreground"
-              onClick={() => void selectPage(blockRef.pageId, page.spaceId)}
-            >
-              <ArrowLeft className="size-3.5" />
-              {parentPage?.title || 'Back'}
-            </button>
-          ) : null
-        }
-        title={
-          blockRef || locked ? (
-            <h1 className="w-full truncate text-[2.2rem] leading-[1.15] font-semibold tracking-[-0.04em]">
-              {page.title}
-            </h1>
-          ) : (
-            <input
-              value={title}
-              aria-label="Page title"
-              className="w-full min-w-0 bg-transparent text-[2.2rem] leading-[1.15] font-semibold tracking-[-0.04em] outline-none placeholder:text-muted-foreground/70"
-              placeholder="Untitled"
-              maxLength={PAGE_TITLE_MAX}
-              onChange={(event) => typeTitle(event.target.value)}
-              onBlur={() => void commitTitle()}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter') return
-                event.preventDefault()
-                event.currentTarget.blur()
-              }}
-            />
-          )
-        }
-        actions={
-          blockRef || isGuidePageId(page.id) ? null : (
-            <PageActions page={page} onRestoreVersion={restoreVersion} />
-          )
-        }
+        icon={iconControl('lg')}
+        breadcrumb={breadcrumb}
+        title={titleControl('text-[2.2rem] leading-[1.15] font-semibold tracking-[-0.04em]')}
+        actions={<PageActions page={page} />}
         state={
           toolPage && !blockRef ? (
             <DescriptionField
@@ -483,130 +555,36 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
         }
       />
 
-      {page.type === 'markdown' ? (
-        <div className="min-h-0 w-full max-w-3xl flex-1 overflow-auto px-10 pr-12 pb-8">
-          <MarkdownEditor
-            content={source}
-            restoreFocus={active && preserveEditorFocus}
-            pageId={page.id}
-            spaceId={page.spaceId}
-            readOnly={locked}
-            spellcheck={page.spellcheck}
-            placeholder={locked ? '' : undefined}
-            onChange={(content) => {
-              edit(content)
-              saveContent(content)
-            }}
-            active={active}
-          />
-        </div>
-      ) : null}
-
       {isCsv ? (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-t border-border/50">
-          <EditorBar type="csv">
-            <Segmented
-              value={csvView}
-              options={[
-                { id: 'table', label: 'Table', icon: Table2 },
-                { id: 'chart', label: 'Chart', icon: ChartColumn }
-              ]}
-              onChange={(id) => {
-                setCsvView(id)
-                window.localStorage.setItem(`paper.csvView.${page.id}`, id)
-              }}
-            />
-          </EditorBar>
-          {csvView === 'table' ? (
-            <CsvEditor
-              active={active}
-              content={source}
-              readOnly={locked}
-              onChange={(next) => {
-                if (locked) return
-                edit(next)
-                saveContent(next)
-              }}
-            />
-          ) : (
-            <CsvChart
-              content={source}
-              spec={chartSpec ?? undefined}
-              accent={page.iconColor}
-              height={320}
-              onSpecChange={(next) => {
-                setChartSpec(next)
-                saveChartSpec(page.id, next)
-              }}
-            />
-          )}
-        </div>
+        <CsvPane
+          page={page}
+          active={active}
+          locked={locked}
+          source={source}
+          onChange={(next) => {
+            if (locked) return
+            edit(next)
+            saveContent(next)
+          }}
+        />
       ) : null}
 
       {isJson ? (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-t border-border/50">
-          <EditorBar type="json">
-            <EditorBarButton
-              className="text-muted-foreground"
-              disabled={locked}
-              aria-label="Paste JSON from clipboard"
-              onClick={() => void pasteJson()}
-            >
-              <ClipboardPaste className="size-3.5" />
-              Paste
-            </EditorBarButton>
-            <EditorBarButton
-              className="text-muted-foreground"
-              disabled={locked}
-              aria-label="Format JSON"
-              onClick={() => void formatJson()}
-            >
-              <Braces className="size-3.5" />
-              Format
-            </EditorBarButton>
-          </EditorBar>
-          <div className="relative min-h-0 flex-1 overflow-hidden">
-            <CodeEditor
-              active={active}
-              accent={page.iconColor}
-              restoreFocus={active && preserveEditorFocus}
-              value={source}
-              readOnly={locked}
-              language="json"
-              onFormat={locked ? undefined : () => void formatJson()}
-              onEditorView={(view) => {
-                jsonViewRef.current = view
-              }}
-              onChange={(content) => {
-                if (locked) return
-                edit(content)
-                saveContent(content)
-              }}
-            />
-            {!source.trim() ? (
-              <EmptyState
-                icon={Braces}
-                className="pointer-events-none absolute inset-0"
-                action={
-                  locked ? null : (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="pointer-events-auto"
-                      onClick={() => void pasteJson()}
-                    >
-                      <ClipboardPaste className="size-3.5" />
-                      Paste JSON
-                    </Button>
-                  )
-                }
-              >
-                This JSON page is empty. Type or paste some JSON.
-              </EmptyState>
-            ) : null}
-          </div>
-        </div>
+        <JsonPane
+          page={page}
+          active={active}
+          locked={locked}
+          source={source}
+          restoreFocus={active && preserveEditorFocus}
+          viewRef={jsonViewRef}
+          onPaste={() => void pasteJson()}
+          onWrite={writeJson}
+          onChange={(content) => {
+            if (locked) return
+            edit(content)
+            saveContent(content)
+          }}
+        />
       ) : null}
 
       {isCode ? (
@@ -633,7 +611,18 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
               onRun={() => void onRun()}
             />
           </EditorBar>
-          <div className="min-h-0 flex-1 overflow-hidden">
+          <OutputDock
+            id={page.id}
+            title={title}
+            accent={page.iconColor}
+            run={run}
+            running={running}
+            timing={timing}
+            onClear={runner.clear}
+            spaceId={page.spaceId}
+            folderId={page.folderId}
+            saveTitle={parentPage?.title ?? title}
+          >
             <CodeEditor
               active={active}
               accent={page.iconColor}
@@ -651,95 +640,7 @@ function PagePane({ page, active }: { page: Page; active: boolean }): React.JSX.
                 saveContent(content)
               }}
             />
-          </div>
-          {output.popped ? (
-            <section className="flex h-10 shrink-0 items-center justify-between gap-3 border-t border-border/60 bg-sidebar/50 px-4">
-              <p className="text-[12px] text-muted-foreground">Output is in its own window.</p>
-              <div className="flex items-center gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-6 text-muted-foreground [&_svg]:size-3.5"
-                  aria-label="Show output window"
-                  onClick={output.show}
-                >
-                  <SquareArrowOutUpRight />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-6 text-muted-foreground [&_svg]:size-3.5"
-                  aria-label="Dock output"
-                  onClick={output.dock}
-                >
-                  <PanelBottom />
-                </Button>
-              </div>
-            </section>
-          ) : (
-            <>
-              <div
-                className="console-resizer shrink-0"
-                onMouseDown={(event) => {
-                  event.preventDefault()
-                  const startY = event.clientY
-                  const startH = consoleHeight
-                  const onMove = (move: MouseEvent): void => {
-                    const next = Math.min(420, Math.max(88, startH + (startY - move.clientY)))
-                    setConsoleHeight(next)
-                    window.localStorage.setItem('paper.consoleHeight', String(next))
-                  }
-                  const onUp = (): void => {
-                    window.removeEventListener('mousemove', onMove)
-                    window.removeEventListener('mouseup', onUp)
-                  }
-                  window.addEventListener('mousemove', onMove)
-                  window.addEventListener('mouseup', onUp)
-                }}
-              />
-              <section
-                className="shrink-0 overflow-auto bg-sidebar/50 px-4 py-2 shadow-[inset_0_10px_12px_-12px_rgb(0_0_0/0.28)] select-text"
-                style={{ height: consoleHeight }}
-              >
-                <div className="mb-1 flex items-center justify-between">
-                  <p className="font-mono text-[11px] tracking-wide text-muted-foreground uppercase">
-                    Output
-                  </p>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-6 text-muted-foreground [&_svg]:size-3.5"
-                      aria-label="Pop out output"
-                      onClick={output.pop}
-                    >
-                      <SquareArrowOutUpRight />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="size-6 text-muted-foreground [&_svg]:size-3.5"
-                      aria-label="Clear output"
-                      onClick={runner.clear}
-                    >
-                      <Eraser />
-                    </Button>
-                  </div>
-                </div>
-                {!run ? (
-                  <p className="font-mono text-sm text-muted-foreground">
-                    Run the snippet to see logs here.
-                  </p>
-                ) : (
-                  <RunOutput run={run} />
-                )}
-              </section>
-            </>
-          )}
+          </OutputDock>
         </div>
       ) : null}
     </article>
@@ -772,12 +673,14 @@ export function PageView(): React.JSX.Element {
         return (
           <div
             key={tab.pageId}
-            className={cn('absolute inset-0 min-h-0 bg-paper', active ? 'z-10' : 'hidden')}
+            className={cn('absolute inset-0 min-h-0 bg-paper', active ? 'z-10' : 'paper-pane-idle')}
             aria-hidden={!active}
           >
             <ErrorBoundary label="This page">
               {isDeskPageId(tab.pageId) ? (
                 <DeskBlotter active={active && paneFocus === 'main'} />
+              ) : tabPage && isGuidePageId(tabPage.id) ? (
+                <GuidePane page={tabPage} active={active && paneFocus === 'main'} />
               ) : tabPage ? (
                 <PagePane page={tabPage} active={active && paneFocus === 'main'} />
               ) : null}
@@ -832,7 +735,11 @@ export function PageView(): React.JSX.Element {
         </Button>
         {/* Keyed by page: undo, run output, and views belong to one page. */}
         <ErrorBoundary key={besidePage.id} label="This page">
-          <PagePane page={besidePage} active={paneFocus === 'beside'} />
+          {isGuidePageId(besidePage.id) ? (
+            <GuidePane page={besidePage} active={paneFocus === 'beside'} place="beside" />
+          ) : (
+            <PagePane page={besidePage} active={paneFocus === 'beside'} />
+          )}
         </ErrorBoundary>
       </div>
     </div>

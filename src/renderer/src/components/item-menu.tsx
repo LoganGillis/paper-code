@@ -26,10 +26,12 @@ export function ItemMenu({
   onUnarchive,
   onRestore,
   onSecrets,
+  extra,
   deleteHint,
   deleteLabel,
   archiveHint,
-  className
+  className,
+  tabIndex
 }: {
   onDuplicate: () => void
   onCopy: () => void
@@ -38,6 +40,8 @@ export function ItemMenu({
   onUnarchive?: () => void
   onRestore?: () => void
   onSecrets?: () => void
+  /** More items after Copy, such as a page's tools. */
+  extra?: React.ReactNode
   /** When set, Delete is disabled and shows this reason (e.g. "Unlock to delete"). */
   deleteHint?: string
   /** When set, Archive and Unarchive are disabled and show this reason. */
@@ -45,6 +49,7 @@ export function ItemMenu({
   /** Overrides the delete item's label, e.g. "Delete space…" where nothing goes to the trash. */
   deleteLabel?: string
   className?: string
+  tabIndex?: number
 }): React.JSX.Element {
   return (
     <DropdownMenu>
@@ -58,6 +63,7 @@ export function ItemMenu({
             className
           )}
           aria-label="Item actions"
+          tabIndex={tabIndex}
           onClick={(event) => event.stopPropagation()}
         >
           <MoreHorizontal className="size-3.5" />
@@ -81,6 +87,8 @@ export function ItemMenu({
           <Copy className="size-3.5" />
           Copy
         </DropdownMenuItem>
+        {extra}
+        {extra && (onArchive || onUnarchive || onRestore) ? <DropdownMenuSeparator /> : null}
         {onArchive ? (
           <DropdownMenuItem disabled={Boolean(archiveHint)} onSelect={onArchive}>
             <Archive className="size-3.5" />

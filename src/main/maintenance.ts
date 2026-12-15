@@ -2,6 +2,7 @@ import type { PrismaClient } from '../generated/prisma/client'
 import { DB_FLAGS, hasDbFlag, setDbFlag } from './db-flags'
 import { allSecretValues, redactStoredRun } from './run-secrets'
 import { isSecretEncryptionAvailable } from './secrets'
+import { dropUnusedImages, shareOldVersionImages } from './version-store'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const TRASH_DAYS = 30
@@ -53,12 +54,30 @@ export async function scrubRunHistory(prisma: PrismaClient): Promise<number> {
   return changed
 }
 
-/** Empties old trash now and once a day while Paper stays open, and scrubs old run history. */
+/**
+ * Moves images out of versions saved before versions shared them, once. Returns the number of
+ * versions changed.
+ */
+export async function shareVersionImages(prisma: PrismaClient): Promise<number> {
+  if (await hasDbFlag(prisma, DB_FLAGS.versionImagesShared)) return 0
+  const changed = await shareOldVersionImages(prisma)
+  await setDbFlag(prisma, DB_FLAGS.versionImagesShared)
+  return changed
+}
+
+/**
+ * Empties old trash now and once a day while Paper stays open, drops images no version uses,
+ * and runs the one-time history passes.
+ */
 export function startMaintenance(prisma: PrismaClient): void {
   const purge = (): void => {
-    purgeExpiredTrash(prisma).catch((error) => console.error('Failed to empty the trash', error))
+    purgeExpiredTrash(prisma)
+      .then(() => dropUnusedImages(prisma))
+      .catch((error) => console.error('Failed to empty the trash', error))
   }
-  purge()
+  shareVersionImages(prisma)
+    .catch((error) => console.error('Failed to share version images', error))
+    .finally(purge)
   setInterval(purge, DAY_MS).unref()
   scrubRunHistory(prisma).catch((error) => console.error('Failed to scrub run history', error))
 }

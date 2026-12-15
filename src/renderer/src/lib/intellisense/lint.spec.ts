@@ -199,3 +199,19 @@ export default byRegion`
     ).toEqual([])
   })
 })
+
+describe('helper library warnings', () => {
+  it('flags a missing column in new table methods and nothing it cannot be sure of', () => {
+    expect(problems(`${IMPORT}orders.top("qtyy")`)).toEqual([
+      '"qtyy" → No column "qtyy" in orders. Did you mean "qty"?'
+    ])
+    expect(problems(`${IMPORT}orders.pivot("region", "status", "qty").sort("East")`)).toEqual([])
+    expect(problems(`${IMPORT}orders.rank("qty", "desc", "place").sort("place")`)).toEqual([])
+    expect(problems(`${IMPORT}orders.melt("region").where("value", 1)`)).toEqual([])
+    expect(
+      problems(`${IMPORT}orders.lookup(products, "sku", "category").sort("category")`)
+    ).toEqual([])
+    expect(problems(`$json.get({ a: 1 }, "a.b")`)).toEqual([])
+    expect(problems(`$fmt.number(1)`)).toEqual([])
+  })
+})

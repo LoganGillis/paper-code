@@ -10,10 +10,15 @@ const result = spawnSync(
     '--test',
     'src/main/migrate.test.ts',
     'src/main/folder-trash.test.ts',
+    'src/main/tree-undo.test.ts',
     'src/main/db-lock.test.ts',
     'src/main/procedures.test.ts',
     'src/main/transfer.test.ts',
-    'src/main/seed.test.ts'
+    'src/main/page-files.test.ts',
+    'src/main/rich-transfer.test.ts',
+    'src/main/seed.test.ts',
+    'src/main/run-saves.test.ts',
+    'src/main/version-images.test.ts'
   ],
   {
     stdio: 'inherit',

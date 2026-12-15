@@ -56,3 +56,24 @@ describe('outputText', () => {
     expect(outputText(10n)).toBe('10')
   })
 })
+
+describe('saved pages', () => {
+  it('lists saved and unsaved pages, dropping forged entries', () => {
+    const shown = shownRun({
+      logs: [],
+      saved: [
+        { id: 'p1', spaceId: 's1', title: 'orders', type: 'json', action: 'created' },
+        { id: 'p2', spaceId: 's1', title: 'summary', type: 'csv', action: 'replaced' },
+        { id: 5, spaceId: 's1', title: 'forged' }
+      ],
+      unsaved: [{ title: 'Frozen', type: 'csv', reason: 'locked' }, null]
+    })
+    expect(shown.saves.map((save) => [save.title, save.type, save.note, save.failed])).toEqual([
+      ['orders', 'json', 'Created', false],
+      ['summary', 'csv', 'Updated', false],
+      ['Frozen', 'csv', 'locked', true],
+      ['', 'csv', 'Not saved', true]
+    ])
+    expect(isEmptyRun({ logs: [], saved: [{ id: 'p', spaceId: 's', title: 't' }] })).toBe(false)
+  })
+})

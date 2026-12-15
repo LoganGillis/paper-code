@@ -16,6 +16,7 @@ import { errorText, showError } from '@/lib/notify'
 import { api } from '@/lib/rpc'
 import { wantsNewTab } from '@/lib/platform'
 import { useWorkspace } from '@/lib/workspace'
+import { useEditable } from '@/lib/use-editable'
 
 export const CsvEmbed = Node.create({
   name: 'csvEmbed',
@@ -49,7 +50,7 @@ export const CsvEmbed = Node.create({
 
 function CsvEmbedView({ node, updateAttributes, editor }: ReactNodeViewProps): React.JSX.Element {
   const { trees, pagesById, selectPage, savePageContent } = useWorkspace()
-  const canEdit = editor.isEditable
+  const canEdit = useEditable(editor)
   const [query, setQuery] = useState('')
   const pageId = String(node.attrs.pageId || '')
   const hit = findPageHit(trees, pageId)
@@ -124,6 +125,12 @@ function CsvEmbedView({ node, updateAttributes, editor }: ReactNodeViewProps): R
               <CsvEditor
                 content={full.content}
                 readOnly={locked}
+                storageKey={pageId}
+                lockHint={
+                  canEdit && (full.locked || hit.page.locked)
+                    ? 'This table is locked. Unlock it to edit.'
+                    : undefined
+                }
                 onChange={(next) => {
                   if (locked) return
                   savePageContent(pageId, next).catch((cause) =>

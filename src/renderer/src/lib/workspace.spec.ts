@@ -360,3 +360,112 @@ describe('running', () => {
     expect(ws.runningPageIds).toEqual([])
   })
 })
+
+describe('sidebar undo', () => {
+  it('undoes and redoes a rename, including one made from the page header', async () => {
+    storeTabs(['paper:desk', 'P1'], 'P1')
+    await mount()
+    await act(async () => {
+      await ws.renamePage('P1', 'Renamed')
+    })
+    expect(backend.pages.P1.title).toBe('Renamed')
+    await act(async () => {
+      await ws.undoTree()
+    })
+    expect(backend.pages.P1.title).toBe('P1')
+    expect(ws.page?.title).toBe('P1')
+    await act(async () => {
+      await ws.redoTree()
+    })
+    expect(backend.pages.P1.title).toBe('Renamed')
+    expect(toast).toHaveBeenLastCalledWith('Redone: Rename “P1” to “Renamed”', expect.anything())
+  })
+
+  it('puts a trashed folder back with its pages, and trashes it again on redo', async () => {
+    storeTabs(['paper:desk', 'P1'], 'P1')
+    await mount()
+    await act(async () => ws.deleteFolder('F1'))
+    expect(backend.folders.some((row) => row.id === 'F1')).toBe(false)
+    expect(backend.pages.P2.deletedAt).not.toBeNull()
+    await act(async () => {
+      await ws.undoTree()
+    })
+    expect(backend.folders.some((row) => row.id === 'F1')).toBe(true)
+    expect(backend.pages.P2).toMatchObject({ deletedAt: null, folderId: 'F1' })
+    expect(ws.trees.S1?.folders[0]?.pages.map((page) => page.id)).toEqual(['P2'])
+    await act(async () => {
+      await ws.redoTree()
+    })
+    expect(backend.folders.some((row) => row.id === 'F1')).toBe(false)
+  })
+
+  it('undoes trashing a page and keeps it archived when it was', async () => {
+    backend.pages.P3.archived = true
+    storeTabs(['paper:desk', 'P1'], 'P1')
+    await mount()
+    await act(async () => ws.deletePage('P3'))
+    expect(backend.pages.P3).toMatchObject({ archived: false })
+    await act(async () => {
+      await ws.undoTree()
+    })
+    expect(backend.pages.P3).toMatchObject({ archived: true, deletedAt: null })
+  })
+
+  it('undoes a create by moving the page to the trash, and a move by moving it back', async () => {
+    storeTabs(['paper:desk', 'P1'], 'P1')
+    await mount()
+    let id = ''
+    await act(async () => {
+      id = (await ws.createPage('S1', 'markdown', 'Fresh', undefined, { folderId: null }))!.id
+    })
+    await act(async () => {
+      await ws.movePage({ id: 'P1', folderId: 'F1', beforeId: null })
+    })
+    expect(backend.pages.P1.folderId).toBe('F1')
+    await act(async () => {
+      await ws.undoTree()
+    })
+    expect(backend.callsTo('pages.move').at(-1)).toMatchObject({ id: 'P1', folderId: null })
+    await act(async () => {
+      await ws.undoTree()
+    })
+    expect(backend.pages[id].deletedAt).not.toBeNull()
+    expect(ws.tabs.some((tab) => tab.pageId === id)).toBe(false)
+  })
+
+  it('drops a step that can no longer apply and says why', async () => {
+    storeTabs(['paper:desk', 'P1'], 'P1')
+    await mount()
+    await act(async () => {
+      await ws.renameFolder('F1', 'Renamed')
+    })
+    backend.folders = backend.folders.filter((row) => row.id !== 'F1')
+    let status = ''
+    await act(async () => {
+      status = (await ws.undoTree()).status
+    })
+    expect(status).toBe('dropped')
+    expect(toast).toHaveBeenLastCalledWith(
+      'Could not undo that. That folder no longer exists.',
+      expect.anything()
+    )
+    await act(async () => {
+      status = (await ws.redoTree()).status
+    })
+    expect(status).toBe('empty')
+  })
+
+  it('forgets the history of a deleted space', async () => {
+    storeTabs(['paper:desk', 'Q1'], 'P1')
+    await mount()
+    await act(async () => {
+      await ws.renamePage('Q1', 'Other')
+    })
+    await act(async () => ws.deleteSpace('S2'))
+    let status = ''
+    await act(async () => {
+      status = (await ws.undoTree()).status
+    })
+    expect(status).toBe('empty')
+  })
+})

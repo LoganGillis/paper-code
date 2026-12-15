@@ -16,6 +16,8 @@ export const api: AppApi = {
   app: {
     getConfig: () => invoke('app.getConfig'),
     pickCsv: () => invoke('app.pickCsv'),
+    pickFiles: () => invoke('app.pickFiles'),
+    exportPage: (input) => invoke('app.exportPage', input),
     getUpdateStatus: () => invoke('app.getUpdateStatus'),
     checkForUpdates: () => invoke('app.checkForUpdates'),
     quitAndInstall: () => invoke('app.quitAndInstall'),
@@ -37,6 +39,7 @@ export const api: AppApi = {
     create: (input) => invoke('folders.create', input),
     update: (input) => invoke('folders.update', input),
     delete: (input) => invoke('folders.delete', input),
+    restore: (input) => invoke('folders.restore', input),
     duplicate: (input) => invoke('folders.duplicate', input),
     move: (input) => invoke('folders.move', input)
   },
@@ -48,8 +51,10 @@ export const api: AppApi = {
     restore: (input) => invoke('pages.restore', input),
     purge: (input) => invoke('pages.purge', input),
     duplicate: (input) => invoke('pages.duplicate', input),
+    convert: (input) => invoke('pages.convert', input),
     move: (input) => invoke('pages.move', input),
     listVersions: (input) => invoke('pages.listVersions', input),
+    getVersion: (input) => invoke('pages.getVersion', input),
     restoreVersion: (input) => invoke('pages.restoreVersion', input),
     snapshot: (input) => invoke('pages.snapshot', input),
     listRuns: (input) => invoke('pages.listRuns', input)

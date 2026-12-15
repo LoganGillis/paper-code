@@ -1,8 +1,8 @@
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
+import { MAX_PAGE_FILE_BYTES, tooLargeMessage } from '../shared/file-limits'
 
-/** The largest file Paper reads into one page (a picked CSV, a file in a space export). */
-export const MAX_PAGE_FILE_BYTES = 25 * 1024 * 1024
+export { MAX_PAGE_FILE_BYTES }
 /** The largest backup file, or space export in all, that Paper reads. */
 export const MAX_IMPORT_BYTES = 256 * 1024 * 1024
 
@@ -25,19 +25,11 @@ export function safeSegment(value: string): string {
   return RESERVED_NAME.test(cleaned) ? `_${cleaned}` : cleaned
 }
 
-function megabytes(bytes: number): string {
-  return `${Math.ceil(bytes / (1024 * 1024))} MB`
-}
-
 /** Reads a UTF-8 file, refusing one over `limit` bytes before reading any of it. */
 export async function readTextFile(path: string, limit: number): Promise<string> {
   const info = await stat(path)
   if (!info.isFile()) throw new Error(`"${basename(path)}" is not a file.`)
-  if (info.size > limit) {
-    throw new Error(
-      `"${basename(path)}" is too large (${megabytes(info.size)}). Paper opens files up to ${megabytes(limit)}.`
-    )
-  }
+  if (info.size > limit) throw new Error(tooLargeMessage(basename(path), info.size, limit))
   return readFile(path, 'utf8')
 }
 

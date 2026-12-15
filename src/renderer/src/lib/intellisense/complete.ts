@@ -4,6 +4,7 @@ import {
   DATE_GLOBALS,
   DATE_MEMBERS,
   DATE_UNITS,
+  FORMAT_GLOBALS,
   FORMAT_PATTERNS,
   FORMAT_TOKENS,
   GROUPED_MEMBERS,
@@ -11,8 +12,8 @@ import {
   SECRET_GLOBALS,
   SORT_DIRECTIONS,
   TABLE_MEMBERS,
-  TABLE_STATICS,
   WEEKDAY_NAMES,
+  helperStatics,
   type ArgRole,
   type HelperDoc,
   type WordDoc
@@ -23,6 +24,7 @@ import {
   children,
   expressions,
   isFunctionNode,
+  staticsOf,
   stringValue,
   type Analysis,
   type CallTarget,
@@ -526,8 +528,13 @@ function roleItems(
     }
     case 'direction':
       return { items: wordItems(SORT_DIRECTIONS) }
-    case 'unit':
-      return target.receiver?.t === 'date' ? { items: wordItems(DATE_UNITS) } : null
+    case 'how':
+      return { items: wordItems(AGG_NAMES) }
+    case 'unit': {
+      const receiver = target.receiver
+      const dates = receiver?.t === 'date' || (receiver && staticsOf(receiver) === '$date')
+      return dates ? { items: wordItems(DATE_UNITS) } : null
+    }
     case 'weekday':
       return { items: wordItems(WEEKDAY_NAMES) }
     case 'format': {
@@ -656,7 +663,22 @@ function stringSite(analysis: Analysis, node: Node, typed: string): StringResult
 }
 
 /** Methods that add up a column: its number columns are the likely answer. */
-const NUMERIC_METHODS = new Set(['sum', 'mean', 'avg', 'median', 'min', 'max'])
+const NUMERIC_METHODS = new Set([
+  'sum',
+  'mean',
+  'avg',
+  'median',
+  'min',
+  'max',
+  'std',
+  'variance',
+  'quantile',
+  'cumsum',
+  'bins',
+  'top',
+  'bottom',
+  'rank'
+])
 
 const KEYED_BY_COLUMN = new Set<ArgRole>(['column', 'agg', 'assign'])
 
@@ -718,8 +740,15 @@ function memberItems(analysis: Analysis, shape: Shape, dot: Node | null): Item[]
     }
     case 'secrets':
       return secretItems(analysis).map((item) => ({ ...item, ...bracket(item.label) }))
+    case 'function': {
+      const statics = shape.statics ? helperStatics(shape.statics) : null
+      if (statics) return statics.map((doc) => helperItem(doc, MEMBER_BOOST))
+      const list = natives(MEMBER_BOOST)
+      return list.length > 0 ? list : null
+    }
     case 'namespace': {
-      if (shape.name === '$Table') return TABLE_STATICS.map((doc) => helperItem(doc, MEMBER_BOOST))
+      const helpers = helperStatics(shape.name)
+      if (helpers) return helpers.map((doc) => helperItem(doc, MEMBER_BOOST))
       const statics = NATIVE_STATICS[shape.name]
       return statics ? statics.map((member) => nativeItem(member, MEMBER_BOOST)) : null
     }
@@ -807,7 +836,13 @@ function importGroupItems(analysis: Analysis, group: Node, typing: string): Item
     }))
 }
 
-const DOLLAR_DOCS = [...DATE_GLOBALS, ...CSV_GLOBALS, ...JSON_GLOBALS, ...SECRET_GLOBALS]
+const DOLLAR_DOCS = [
+  ...DATE_GLOBALS,
+  ...CSV_GLOBALS,
+  ...JSON_GLOBALS,
+  ...SECRET_GLOBALS,
+  ...FORMAT_GLOBALS
+]
 
 /** Pages already loaded by an `import`, by page id. */
 function importedPages(analysis: Analysis): Set<string> {

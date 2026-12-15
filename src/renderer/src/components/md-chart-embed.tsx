@@ -11,11 +11,23 @@ import { PagePickList } from '@/components/page-picker'
 import { TypeBadge } from '@/components/type-badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { defaultChartSpec, inspectColumns, type ChartKind, type ChartSpec } from '@/lib/chart-data'
+import {
+  CHART_AGGREGATES,
+  defaultChartSpec,
+  inspectColumns,
+  parseSeriesAttr,
+  seriesAttr,
+  type ChartAggregate,
+  type ChartKind,
+  type ChartSpec
+} from '@/lib/chart-data'
 import { api } from '@/lib/rpc'
 import { filterPageHits, findPageHit } from '@/lib/pages'
 import { wantsNewTab } from '@/lib/platform'
 import { useWorkspace } from '@/lib/workspace'
+import { useEditable } from '@/lib/use-editable'
+
+const RESET = { kind: '', x: '', y: '', series: '', aggregate: '', stacked: '', horizontal: '' }
 
 export const ChartEmbed = Node.create({
   name: 'chartEmbed',
@@ -45,6 +57,30 @@ export const ChartEmbed = Node.create({
         default: '',
         parseHTML: (element) => element.getAttribute('data-y') || '',
         renderHTML: (attributes) => ({ 'data-y': attributes.y })
+      },
+      // More Y columns as a JSON list; empty for one series.
+      series: {
+        default: '',
+        parseHTML: (element) => element.getAttribute('data-series') || '',
+        renderHTML: (attributes) => (attributes.series ? { 'data-series': attributes.series } : {})
+      },
+      aggregate: {
+        default: '',
+        parseHTML: (element) => element.getAttribute('data-aggregate') || '',
+        renderHTML: (attributes) =>
+          attributes.aggregate ? { 'data-aggregate': attributes.aggregate } : {}
+      },
+      stacked: {
+        default: '',
+        parseHTML: (element) => element.getAttribute('data-stacked') || '',
+        renderHTML: (attributes) =>
+          attributes.stacked ? { 'data-stacked': attributes.stacked } : {}
+      },
+      horizontal: {
+        default: '',
+        parseHTML: (element) => element.getAttribute('data-horizontal') || '',
+        renderHTML: (attributes) =>
+          attributes.horizontal ? { 'data-horizontal': attributes.horizontal } : {}
       }
     }
   },
@@ -64,7 +100,7 @@ export const ChartEmbed = Node.create({
 
 function ChartEmbedView({ node, updateAttributes, editor }: ReactNodeViewProps): React.JSX.Element {
   const { trees, pagesById, selectPage } = useWorkspace()
-  const canEdit = editor.isEditable
+  const canEdit = useEditable(editor)
   const [query, setQuery] = useState('')
   const pageId = String(node.attrs.pageId || '')
   const hit = findPageHit(trees, pageId)
@@ -94,10 +130,15 @@ function ChartEmbedView({ node, updateAttributes, editor }: ReactNodeViewProps):
     updateAttributes(next)
   }, [full, node.attrs.kind, node.attrs.x, node.attrs.y, updateAttributes])
 
+  const aggregate = String(node.attrs.aggregate || '') as ChartAggregate
   const spec: ChartSpec = {
     kind: (node.attrs.kind as ChartKind) || 'bar',
     x: String(node.attrs.x || ''),
-    y: String(node.attrs.y || '')
+    y: String(node.attrs.y || ''),
+    series: parseSeriesAttr(node.attrs.series),
+    aggregate: CHART_AGGREGATES.includes(aggregate) ? aggregate : undefined,
+    stacked: node.attrs.stacked === 'true',
+    horizontal: node.attrs.horizontal === 'true'
   }
 
   return (
@@ -116,9 +157,7 @@ function ChartEmbedView({ node, updateAttributes, editor }: ReactNodeViewProps):
               <PagePickList
                 items={items}
                 index={0}
-                onPick={(item) =>
-                  updateAttributes({ pageId: item.page.id, kind: '', x: '', y: '' })
-                }
+                onPick={(item) => updateAttributes({ ...RESET, pageId: item.page.id })}
               />
             </>
           ) : (
@@ -148,7 +187,7 @@ function ChartEmbedView({ node, updateAttributes, editor }: ReactNodeViewProps):
                 type="button"
                 size="sm"
                 variant="ghost"
-                onClick={() => updateAttributes({ pageId: '', kind: '', x: '', y: '' })}
+                onClick={() => updateAttributes({ ...RESET, pageId: '' })}
               >
                 Change
               </Button>
@@ -167,7 +206,16 @@ function ChartEmbedView({ node, updateAttributes, editor }: ReactNodeViewProps):
               compact
               onSpecChange={
                 canEdit
-                  ? (next) => updateAttributes({ kind: next.kind, x: next.x, y: next.y })
+                  ? (next) =>
+                      updateAttributes({
+                        kind: next.kind,
+                        x: next.x,
+                        y: next.y,
+                        series: seriesAttr(next.series),
+                        aggregate: next.aggregate ?? '',
+                        stacked: next.stacked ? 'true' : '',
+                        horizontal: next.horizontal ? 'true' : ''
+                      })
                   : undefined
               }
             />

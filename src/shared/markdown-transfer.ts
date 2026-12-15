@@ -1,3 +1,12 @@
+import {
+  calloutKind,
+  imageAlign,
+  imageWidth,
+  isImageSrc,
+  isoDate,
+  toggleLevel
+} from './markdown-attrs'
+
 type Mark = { type: string; attrs?: Record<string, unknown> }
 
 type DocNode = {
@@ -33,6 +42,8 @@ const MARK_RANK = [
   'italic',
   'strike',
   'underline',
+  'subscript',
+  'superscript',
   'textColor',
   'highlightColor'
 ]
@@ -49,8 +60,8 @@ function textOf(node: DocNode): string {
   return children(node).map(textOf).join('')
 }
 
-const isInline = (node: DocNode): boolean =>
-  node.type === 'text' || node.type === 'hardBreak' || node.type === 'pageLink'
+const INLINE_NODES = new Set(['text', 'hardBreak', 'pageLink', 'inlineMath', 'inlineDate'])
+const isInline = (node: DocNode): boolean => INLINE_NODES.has(node.type ?? '')
 const isEmptyParagraph = (node: DocNode): boolean =>
   node.type === 'paragraph' && !children(node).some((child) => child.type !== 'text' || child.text)
 
@@ -72,7 +83,9 @@ function exportMarks(node: DocNode): Mark[] {
       if (typeof color === 'string' && SAFE_COLOR.test(color)) {
         out.push({ type: mark.type, attrs: { color } })
       }
-    } else if (['bold', 'italic', 'strike', 'underline'].includes(mark.type)) {
+    } else if (
+      ['bold', 'italic', 'strike', 'underline', 'subscript', 'superscript'].includes(mark.type)
+    ) {
       out.push({ type: mark.type })
     }
   }
@@ -83,7 +96,7 @@ function escapeText(text: string): string {
   let out = ''
   for (let k = 0; k < text.length; k += 1) {
     const ch = text[k]
-    if ('\\*`[]~'.includes(ch)) out += `\\${ch}`
+    if ('\\*`[]~$'.includes(ch)) out += `\\${ch}`
     else if (ch === '_' && !(isAlnum(text[k - 1]) && isAlnum(text[k + 1]))) out += '\\_'
     else if (ch === '<' && /[A-Za-z/!?]/.test(text[k + 1] ?? '')) out += '\\<'
     else if (ch === '&' && text.slice(k, k + 40).search(ENTITY_LIKE) === 0) {
@@ -129,6 +142,7 @@ type Item =
   | { kind: 'text'; text: string; code: boolean; marks: Mark[] }
   | { kind: 'page'; pageId: string; marks: Mark[] }
   | { kind: 'break'; marks: Mark[] }
+  | { kind: 'raw'; text: string; marks: Mark[] }
 
 type Event =
   | { kind: 'open'; mark: Mark; close: number; delim?: string }
@@ -136,7 +150,14 @@ type Event =
   | { kind: 'item'; item: Item }
 
 const DELIMS: Record<string, string> = { bold: '**', italic: '*', strike: '~~' }
-const TAGS: Record<string, string> = { bold: 'strong', italic: 'em', strike: 's', underline: 'u' }
+const TAGS: Record<string, string> = {
+  bold: 'strong',
+  italic: 'em',
+  strike: 's',
+  underline: 'u',
+  subscript: 'sub',
+  superscript: 'sup'
+}
 function inlineItems(nodes: DocNode[]): Item[] {
   const items: Item[] = []
   for (const node of nodes) {
@@ -163,6 +184,15 @@ function inlineItems(nodes: DocNode[]): Item[] {
         pageId: String(node.attrs?.pageId ?? ''),
         marks: exportMarks(node)
       })
+    } else if (node.type === 'inlineMath') {
+      const text = inlineMathSource(String(node.attrs?.latex ?? ''))
+      if (text) items.push({ kind: 'raw', text, marks: exportMarks(node) })
+    } else if (node.type === 'inlineDate') {
+      const date = isoDate(node.attrs?.date)
+      if (date) {
+        const text = `<time datetime="${date}">${date}</time>`
+        items.push({ kind: 'raw', text, marks: exportMarks(node) })
+      }
     } else if (node.content) {
       items.push(...inlineItems(children(node)))
     } else if (typeof node.text === 'string' && node.text) {
@@ -272,15 +302,26 @@ function inlineMarkdown(nodes: DocNode[], options: MarkdownOptions, breakText: s
   const events = inlineEvents(inlineItems(nodes))
   chooseDelimiters(events)
   let out = ''
+  // A `!` just before a link's `[` would turn it into an image.
+  const bracket = (): void => {
+    if (out.endsWith('!') && trailing(out, '\\', out.length - 1) % 2 === 0) {
+      out = `${out.slice(0, -1)}\\!`
+    }
+  }
   for (const event of events) {
-    if (event.kind === 'open') out += openMark(event)
-    else if (event.kind === 'close') {
+    if (event.kind === 'open') {
+      if (!event.delim && event.mark.type === 'link') bracket()
+      out += openMark(event)
+    } else if (event.kind === 'close') {
       out += closeMark(events[event.open] as Extract<Event, { kind: 'open' }>)
     } else if (event.item.kind === 'text') {
       out += event.item.code ? codeSpan(event.item.text) : escapeText(event.item.text)
     } else if (event.item.kind === 'break') {
       out += breakText
+    } else if (event.item.kind === 'raw') {
+      out += event.item.text
     } else {
+      bracket()
       const label = escapeText(options.pageTitle?.(event.item.pageId) || 'page')
       out += `[${label}](${linkDestination(PAGE_HREF + encodeURIComponent(event.item.pageId))})`
     }
@@ -329,6 +370,9 @@ function fencedLines(fenceChar: string, minimum: number, head: string, text: str
   return [`${fence}${head}`, ...body, fence]
 }
 
+/** Chart embed options written only when set, so older exports read the same. */
+const CHART_OPTIONS = ['series', 'aggregate', 'stacked', 'horizontal'] as const
+
 function directive(kind: string, attrs: Array<[string, unknown]>, text = ''): string[] {
   const list = attrs
     .filter(([, value]) => value !== null && value !== undefined)
@@ -339,17 +383,28 @@ function directive(kind: string, attrs: Array<[string, unknown]>, text = ''): st
 
 function listLines(node: DocNode, marker: string, options: MarkdownOptions): string[] {
   const ordered = node.type === 'orderedList'
+  const tasks = node.type === 'taskList'
   const startAttr = Number(node.attrs?.start)
   const start = Number.isInteger(startAttr) ? Math.min(Math.max(startAttr, 0), 999999990) : 1
   const out: string[] = []
   children(node).forEach((item, index) => {
     const bullet = ordered ? `${start + index}${marker}` : marker
     const lines = itemLines(item, options)
+    const indent = ' '.repeat(bullet.length + 1)
+    if (tasks) {
+      const box = item.attrs?.checked === true ? '[x]' : '[ ]'
+      if (lines.length === 0) {
+        out.push(`${bullet} ${box}`)
+        return
+      }
+      out.push(`${bullet} ${box} ${lines[0]}`)
+      for (const line of lines.slice(1)) out.push(line ? `${indent}${line}` : '')
+      return
+    }
     if (lines.length === 0) {
       out.push(bullet)
       return
     }
-    const indent = ' '.repeat(bullet.length + 1)
     out.push(`${bullet} ${lines[0]}`)
     for (const line of lines.slice(1)) out.push(line ? `${indent}${line}` : '')
   })
@@ -357,7 +412,7 @@ function listLines(node: DocNode, marker: string, options: MarkdownOptions): str
 }
 
 function itemLines(item: DocNode, options: MarkdownOptions): string[] {
-  const blocks = item.type === 'listItem' ? children(item) : [item]
+  const blocks = item.type === 'listItem' || item.type === 'taskItem' ? children(item) : [item]
   if (blocks.length === 0 || (blocks.length === 1 && isEmptyParagraph(blocks[0]))) return []
   return blocksLines(blocks, options, true)
 }
@@ -383,7 +438,9 @@ function blocksLines(blocks: DocNode[], options: MarkdownOptions, inItem = false
   }
   grouped.forEach((node, index) => {
     let marker = ''
-    if (node.type === 'bulletList') marker = previous?.marker === '-' ? '*' : '-'
+    if (node.type === 'bulletList' || node.type === 'taskList') {
+      marker = previous?.marker === '-' ? '*' : '-'
+    }
     if (node.type === 'orderedList') marker = previous?.marker === '.' ? ')' : '.'
     const lines = blockLines(node, marker, options)
     if (lines.length === 0) return
@@ -394,6 +451,7 @@ function blocksLines(blocks: DocNode[], options: MarkdownOptions, inItem = false
         index === 1 &&
         grouped[0].type === 'paragraph' &&
         (node.type === 'bulletList' ||
+          node.type === 'taskList' ||
           (node.type === 'orderedList' && (node.attrs?.start ?? 1) === 1)) &&
         firstItem !== undefined &&
         itemLines(firstItem, options).length > 0
@@ -402,6 +460,157 @@ function blocksLines(blocks: DocNode[], options: MarkdownOptions, inItem = false
     out.push(...lines)
     previous = { type: node.type, marker }
   })
+  return out
+}
+
+/** Inline math as `$…$`; a stray `$` inside is escaped so the span cannot end early. */
+function inlineMathSource(latex: string): string {
+  const body = latex
+    .replace(/[\r\n]+/g, ' ')
+    .trim()
+    .replace(/(^|[^\\])\$/g, '$1\\$')
+  return body ? `$${body}$` : ''
+}
+
+/** A line of block math that cannot close the block early. */
+const mathLine = (line: string): string => (line.trim() === '$$' ? `    ${line.trim()}` : line)
+
+const CALLOUT_ALERTS: Record<string, string> = {
+  note: 'NOTE',
+  tip: 'TIP',
+  warning: 'WARNING',
+  danger: 'CAUTION'
+}
+
+function calloutLines(node: DocNode, options: MarkdownOptions): string[] {
+  const inner = blocksLines(children(node), options)
+  const alert = `[!${CALLOUT_ALERTS[calloutKind(node.attrs?.kind)]}]`
+  return [alert, ...(inner.length ? inner : ['<br>'])].map((line) => (line ? `> ${line}` : '>'))
+}
+
+function detailsLines(node: DocNode, options: MarkdownOptions): string[] {
+  const [summary, content] = children(node)
+  const level = toggleLevel(node.attrs?.level)
+  const flags = `${level ? ` data-level="${level}"` : ''}${node.attrs?.open === true ? ' open' : ''}`
+  const open = `<details${flags}>`
+  const title = summary ? inlineMarkdown(children(summary), options, '<br>') : ''
+  const body = content ? blocksLines(children(content), options) : []
+  return [
+    open,
+    `<summary>${title}</summary>`,
+    '',
+    ...body,
+    ...(body.length ? [''] : []),
+    '</details>'
+  ]
+}
+
+function columnsLines(node: DocNode, options: MarkdownOptions): string[] {
+  const inner: string[] = []
+  for (const column of children(node)) {
+    inner.push(...directive('column', [], blocksLines(children(column), options).join('\n')))
+  }
+  return directive('columns', [], inner.join('\n'))
+}
+
+function imageLines(node: DocNode): string[] {
+  const src = node.attrs?.src
+  if (!isImageSrc(src)) return []
+  const alt = escapeText(String(node.attrs?.alt ?? '').replace(/[\r\n]+/g, ' '))
+  const caption = String(node.attrs?.caption ?? '').replace(/[\r\n]+/g, ' ')
+  const title = caption ? ` "${escapeAttr(caption)}"` : ''
+  const width = imageWidth(node.attrs?.width)
+  const align = imageAlign(node.attrs?.align)
+  const extra = [width ? `width=${width}` : '', align !== 'center' ? `align=${align}` : '']
+    .filter(Boolean)
+    .join(' ')
+  return [`![${alt}](${src}${title})${extra ? `{${extra}}` : ''}`]
+}
+
+/** Cell text on one line: breaks become `<br>` and pipes are escaped. */
+function cellMarkdown(cell: DocNode, options: MarkdownOptions): string {
+  const paragraphs = children(cell).map((block) =>
+    isInline(block)
+      ? block
+      : block.type === 'paragraph'
+        ? block
+        : { type: 'paragraph', content: [{ type: 'text', text: textOf(block) }] }
+  )
+  const text = paragraphs
+    .map((block) =>
+      block.type === 'paragraph' ? inlineMarkdown(children(block), options, '<br>') : ''
+    )
+    .join('<br><br>')
+  return text.replace(/\|/g, '\\|').replace(/\n/g, ' ').trim()
+}
+
+function tableLines(node: DocNode, options: MarkdownOptions): string[] {
+  const rows = children(node).filter((row) => row.type === 'tableRow')
+  if (rows.length === 0) return []
+  const grid: string[][] = []
+  const headers: boolean[][] = []
+  const aligns: Array<string | null> = []
+  const widths: Array<number | null> = []
+  rows.forEach((row, r) => {
+    grid[r] ??= []
+    headers[r] ??= []
+    let c = 0
+    for (const cell of children(row)) {
+      while (grid[r][c] !== undefined) c += 1
+      const span = Math.max(1, Math.min(64, Number(cell.attrs?.colspan) || 1))
+      const rowSpan = Math.max(1, Math.min(64, Number(cell.attrs?.rowspan) || 1))
+      const text = cellMarkdown(cell, options)
+      const widthList = Array.isArray(cell.attrs?.colwidth)
+        ? (cell.attrs.colwidth as unknown[])
+        : []
+      for (let dr = 0; dr < rowSpan && r + dr < rows.length; dr += 1) {
+        grid[r + dr] ??= []
+        headers[r + dr] ??= []
+        for (let dc = 0; dc < span; dc += 1) {
+          grid[r + dr][c + dc] = dr === 0 && dc === 0 ? text : ''
+          headers[r + dr][c + dc] = cell.type === 'tableHeader'
+          if (r === 0) {
+            const align = cell.attrs?.align
+            aligns[c + dc] ??=
+              align === 'left' || align === 'right' || align === 'center' ? align : null
+            const width = Number(widthList[dc])
+            widths[c + dc] ??= Number.isFinite(width) && width > 0 ? Math.round(width) : null
+          }
+        }
+      }
+      c += span
+    }
+  })
+  const columns = Math.max(1, ...grid.map((row) => row.length))
+  const line = (cells: string[]): string =>
+    `| ${Array.from({ length: columns }, (_, k) => cells[k] ?? '').join(' | ')} |`
+  const rule = Array.from({ length: columns }, (_, k) => {
+    const align = aligns[k]
+    return align === 'center'
+      ? ':---:'
+      : align === 'right'
+        ? '---:'
+        : align === 'left'
+          ? ':---'
+          : '---'
+  })
+  const headerRow = headers[0]?.every(Boolean) ?? false
+  const headerColumn = headers.length > 1 && headers.slice(1).every((row) => row[0] === true)
+  const header = headerRow ? (headerColumn ? 'both' : null) : headerColumn ? 'column' : 'none'
+  const meta: Array<[string, unknown]> = [
+    ['header', header],
+    ['widths', widths.some((width) => width) ? widths.map((width) => width ?? '').join(',') : null]
+  ]
+  const out = meta.some(([, value]) => value !== null)
+    ? [
+        `<!-- paper-table ${meta
+          .filter(([, value]) => value !== null)
+          .map(([key, value]) => `${key}="${String(value)}"`)
+          .join(' ')} -->`
+      ]
+    : []
+  out.push(line(grid[0] ?? []), `| ${rule.join(' | ')} |`)
+  for (const row of grid.slice(1)) out.push(line(row))
   return out
 }
 
@@ -417,9 +626,30 @@ function blockLines(node: DocNode, marker: string, options: MarkdownOptions): st
     }
     case 'bulletList':
     case 'orderedList':
+    case 'taskList':
       return listLines(node, marker, options)
     case 'listItem':
       return listLines({ type: 'bulletList', content: [node] }, marker || '-', options)
+    case 'taskItem':
+      return listLines({ type: 'taskList', content: [node] }, marker || '-', options)
+    case 'table':
+      return tableLines(node, options)
+    case 'callout':
+      return calloutLines(node, options)
+    case 'details':
+      return detailsLines(node, options)
+    case 'columns':
+      return columnsLines(node, options)
+    case 'column':
+      return blocksLines(children(node), options)
+    case 'image':
+      return imageLines(node)
+    case 'blockMath': {
+      const latex = String(node.attrs?.latex ?? '').trim()
+      return latex ? ['$$', ...latex.split('\n').map(mathLine), '$$'] : []
+    }
+    case 'tableOfContents':
+      return directive('toc', [])
     case 'horizontalRule':
       return ['---']
     case 'codeBlock': {
@@ -448,7 +678,8 @@ function blockLines(node: DocNode, marker: string, options: MarkdownOptions): st
         ['pageId', node.attrs?.pageId ?? ''],
         ['kind', node.attrs?.kind ?? 'bar'],
         ['x', node.attrs?.x ?? ''],
-        ['y', node.attrs?.y ?? '']
+        ['y', node.attrs?.y ?? ''],
+        ...CHART_OPTIONS.map((key): [string, unknown] => [key, node.attrs?.[key] || null])
       ])
   }
   const content = children(node)
@@ -539,11 +770,13 @@ const TAG_NAMES: Record<string, string> = {
   strike: 'strike',
   u: 'underline',
   ins: 'underline',
+  sub: 'subscript',
+  sup: 'superscript',
   span: 'span'
 }
 
 function addMark(node: DocNode, mark: Mark): void {
-  if (node.type !== 'text' && node.type !== 'hardBreak' && node.type !== 'pageLink') return
+  if (!isInline(node)) return
   const marks = node.marks ?? []
   if (marks.some((existing) => existing.type === mark.type || existing.type === 'code')) return
   node.marks = [...marks, mark]
@@ -687,6 +920,30 @@ function pageIdFrom(href: string): string | null {
 
 const ESCAPABLE = /[!-/:-@[-`{-~]/
 
+/**
+ * `$…$` (or `$$…$$`) at `at`: the opening `$` is followed by a non-space and the closing one
+ * follows a non-space, so prices like "$5 and $6" stay text.
+ */
+function inlineMathAt(source: string, at: number): { latex: string; end: number } | null {
+  if (source[at - 1] === '$') return null
+  const fence = source[at + 1] === '$' ? '$$' : '$'
+  const from = at + fence.length
+  if (from >= source.length || /\s|\$/.test(source[from])) return null
+  for (let k = from; k < source.length; k += 1) {
+    if (source[k] === '\\') {
+      k += 1
+      continue
+    }
+    if (source[k] === '\n') return null
+    if (source[k] !== '$') continue
+    if (fence === '$$' && source[k + 1] !== '$') return null
+    if (/\s/.test(source[k - 1])) return null
+    if (fence === '$' && source[k + 1] === '$') return null
+    return { latex: source.slice(from, k), end: k + fence.length }
+  }
+  return null
+}
+
 function scanInline(source: string, depth: number): Piece[] {
   const pieces: Piece[] = []
   const code = codeSpans(source)
@@ -760,6 +1017,45 @@ function scanInline(source: string, depth: number): Piece[] {
       k = end
       continue
     }
+    if (ch === '$') {
+      const math = inlineMathAt(source, k)
+      if (math) {
+        push({ kind: 'nodes', nodes: [{ type: 'inlineMath', attrs: { latex: math.latex } }] })
+        k = math.end
+        continue
+      }
+    }
+    if (ch === '!' && source[k + 1] === '[' && depth < 8) {
+      const close = brackets.get(k + 1)
+      const tail = close === undefined ? null : linkTail(source, close + 1)
+      if (close !== undefined && tail) {
+        const alt = unescape(source.slice(k + 2, close))
+          .replace(/\s+/g, ' ')
+          .trim()
+        let end = tail.end
+        const extra = /^\{([^}\n]*)\}/.exec(source.slice(end))
+        const attrs: Record<string, unknown> = { src: tail.href, alt, caption: tail.title ?? '' }
+        if (extra && isImageSrc(tail.href)) {
+          const found = attrsFrom(extra[1])
+          attrs.width = imageWidth(found.width)
+          attrs.align = imageAlign(found.align)
+          end += extra[0].length
+        }
+        if (isImageSrc(tail.href)) {
+          push({ kind: 'nodes', nodes: [{ type: 'image', attrs }] })
+        } else {
+          // Images from elsewhere are never fetched: they become a link to where they live.
+          const label = alt || tail.href
+          const mark: Mark = { type: 'link', attrs: { href: tail.href, title: tail.title } }
+          push({
+            kind: 'nodes',
+            nodes: label ? [{ type: 'text', text: label, marks: [mark] }] : []
+          })
+        }
+        k = end
+        continue
+      }
+    }
     if (ch === '[' && depth < 8) {
       const close = brackets.get(k)
       const tail = close === undefined ? null : linkTail(source, close + 1)
@@ -783,6 +1079,13 @@ function scanInline(source: string, depth: number): Piece[] {
       if (br) {
         push({ kind: 'nodes', nodes: [{ type: 'hardBreak' }] })
         k += br[0].length
+        continue
+      }
+      const time = /^<time\s+datetime\s*=\s*"([^"]*)"\s*>[^<]{0,64}<\/time>/i.exec(rest)
+      if (time) {
+        const date = isoDate(time[1])
+        if (date) push({ kind: 'nodes', nodes: [{ type: 'inlineDate', attrs: { date } }] })
+        k += time[0].length
         continue
       }
       const tag = /^<(\/?)([A-Za-z]+)((?:\s+style\s*=\s*"[^"]*")?)\s*>/.exec(rest)
@@ -939,7 +1242,15 @@ const fenceAt = (line: string): RegExpExecArray | null => {
   const fence = FENCE.exec(line)
   return fence && !(fence[2][0] === '`' && fence[3].includes('`')) ? fence : null
 }
-const DIRECTIVE = /^ {0,3}(:{3,})paper-(run|csv|chart|script)\{(.*)\}\s*$/
+const DIRECTIVE = /^ {0,3}(:{3,})paper-(run|csv|chart|script|toc|columns|column)\{(.*)\}\s*$/
+const MATH_FENCE = /^ {0,3}\$\$[ \t]*$/
+const DETAILS_OPEN =
+  /^ {0,3}<details(?:\s+data-level\s*=\s*"(\d)")?(\s+open(?:="[^"]*")?)?\s*>\s*(.*)$/i
+const DETAILS_CLOSE = /^ {0,3}<\/details>\s*$/i
+const TABLE_META = /^ {0,3}<!--\s*paper-table\s+(.*?)\s*-->\s*$/
+const TABLE_RULE = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/
+const ALERT = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION|DANGER)\][ \t]*$/i
+const TASK = /^\[([ xX])\](?:[ \t]+|$)/
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/
 const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/
 const QUOTE = /^ {0,3}>/
@@ -967,7 +1278,8 @@ function attrsFrom(raw: string): Record<string, string> {
 
 function startsBlock(line: string, inParagraph: boolean): boolean {
   if (fenceAt(line) || DIRECTIVE.test(line) || RULE.test(line) || QUOTE.test(line)) return true
-  if (HEADING.test(line)) return true
+  if (HEADING.test(line) || MATH_FENCE.test(line) || DETAILS_OPEN.test(line)) return true
+  if (TABLE_META.test(line)) return true
   const bullet = BULLET.exec(line)
   if (bullet) return !inParagraph || /[^ \t]/.test(bullet[4] ?? '')
   const ordered = ORDERED.exec(line)
@@ -1041,6 +1353,153 @@ function headingText(raw: string): string {
   return raw.slice(0, end).replace(/^[ \t]+/, '')
 }
 
+/** Cells of a table row: split on unescaped pipes, outer pipes dropped. */
+function rowCells(line: string): string[] {
+  let text = line.trim()
+  if (text.startsWith('|')) text = text.slice(1)
+  if (text.endsWith('|') && !text.endsWith('\\|')) text = text.slice(0, -1)
+  const cells: string[] = []
+  let current = ''
+  for (let k = 0; k < text.length; k += 1) {
+    if (text[k] === '\\' && text[k + 1] === '|') {
+      current += '|'
+      k += 1
+    } else if (text[k] === '|') {
+      cells.push(current.trim())
+      current = ''
+    } else {
+      current += text[k]
+    }
+  }
+  cells.push(current.trim())
+  return cells
+}
+
+/** A GFM table starts here: a row with pipes, then a delimiter row with as many cells. */
+function tableAt(lines: string[], i: number): boolean {
+  const head = lines[i]
+  const rule = lines[i + 1]
+  if (head === undefined || rule === undefined || !head.includes('|')) return false
+  if (!TABLE_RULE.test(rule) || !rule.includes('-')) return false
+  if (!rule.includes('|') && !head.trim().startsWith('|')) return false
+  return rowCells(head).length === rowCells(rule).length
+}
+
+function cellNode(type: string, text: string, align: string | null, width?: number): DocNode {
+  const attrs: Record<string, unknown> = {}
+  if (align) attrs.align = align
+  if (width) attrs.colwidth = [width]
+  const content = inlineOnly(parseInline(text))
+  return { type, ...(Object.keys(attrs).length ? { attrs } : {}), content: [paragraph(content)] }
+}
+
+function parseTable(
+  lines: string[],
+  i: number,
+  meta: Record<string, string>
+): { node: DocNode; next: number } {
+  const header = rowCells(lines[i])
+  const columns = header.length
+  const aligns = rowCells(lines[i + 1]).map((cell) => {
+    const left = cell.startsWith(':')
+    const right = cell.endsWith(':')
+    return left && right ? 'center' : right ? 'right' : left ? 'left' : null
+  })
+  const widths = (meta.widths ?? '').split(',').map((value) => Number(value) || undefined)
+  const headerRow = meta.header !== 'none' && meta.header !== 'column'
+  const headerColumn = meta.header === 'column' || meta.header === 'both'
+  const row = (cells: string[], first: boolean): DocNode => ({
+    type: 'tableRow',
+    content: Array.from({ length: columns }, (_, c) =>
+      cellNode(
+        (first && headerRow) || (c === 0 && headerColumn) ? 'tableHeader' : 'tableCell',
+        cells[c] ?? '',
+        aligns[c] ?? null,
+        widths[c]
+      )
+    )
+  })
+  const rows = [row(header, true)]
+  let k = i + 2
+  while (k < lines.length && !BLANK.test(lines[k]) && !startsBlock(lines[k], false)) {
+    rows.push(row(rowCells(lines[k]), false))
+    k += 1
+  }
+  return { node: { type: 'table', content: rows }, next: k }
+}
+
+/** Index of the line that closes a block opened at `start`, skipping fenced code. */
+function closingLine(
+  lines: string[],
+  start: number,
+  opens: (line: string) => boolean,
+  closes: (line: string) => boolean
+): number {
+  let depth = 1
+  let fence: RegExp | null = null
+  for (let k = start; k < lines.length; k += 1) {
+    const line = lines[k]
+    if (fence) {
+      if (fence.test(line)) fence = null
+      continue
+    }
+    const open = fenceAt(line)
+    if (open) {
+      fence = new RegExp(`^ {0,3}${open[2][0] === '`' ? '`' : '~'}{${open[2].length},}[ \\t]*$`)
+      continue
+    }
+    if (closes(line) && --depth === 0) return k
+    if (opens(line)) depth += 1
+  }
+  return lines.length
+}
+
+/** Inline nodes with block images left out (headings and cells hold text only). */
+function inlineOnly(nodes: DocNode[]): DocNode[] {
+  return nodes.filter((node) => node.type !== 'image')
+}
+
+/** Splits a paragraph's inline nodes around block images and a lone `$$…$$`. */
+function paragraphBlocks(content: DocNode[]): DocNode[] {
+  if (content.length === 1 && content[0].type === 'inlineMath') {
+    return [{ type: 'blockMath', attrs: { latex: content[0].attrs?.latex ?? '' } }]
+  }
+  if (!content.some((node) => node.type === 'image')) return [paragraph(content)]
+  const out: DocNode[] = []
+  let run: DocNode[] = []
+  const flush = (): void => {
+    while (run[0]?.type === 'hardBreak' || (run[0]?.type === 'text' && !run[0].text?.trim())) {
+      run.shift()
+    }
+    while (
+      run.at(-1)?.type === 'hardBreak' ||
+      (run.at(-1)?.type === 'text' && !run.at(-1)!.text?.trim())
+    ) {
+      run.pop()
+    }
+    if (run.length) out.push(paragraph(run))
+    run = []
+  }
+  for (const node of content) {
+    if (node.type === 'image') {
+      flush()
+      out.push({ type: 'image', attrs: node.attrs })
+    } else {
+      run.push(node)
+    }
+  }
+  flush()
+  return out
+}
+
+function columnsNode(blocks: DocNode[]): DocNode[] {
+  const columns = blocks.filter((block) => block.type === 'column')
+  if (columns.length < 2) return columns.flatMap((column) => children(column))
+  const kept = columns.slice(0, 4)
+  for (const extra of columns.slice(4)) kept[3].content!.push(...children(extra))
+  return [{ type: 'columns', content: kept }]
+}
+
 function parseBlocks(lines: string[], depth = 0): DocNode[] {
   const out: DocNode[] = []
   let i = 0
@@ -1048,6 +1507,70 @@ function parseBlocks(lines: string[], depth = 0): DocNode[] {
     const line = lines[i]
     if (BLANK.test(line)) {
       i += 1
+      continue
+    }
+
+    if (MATH_FENCE.test(line)) {
+      const end = lines.slice(i + 1).findIndex((next) => MATH_FENCE.test(next))
+      if (end >= 0) {
+        const latex = lines
+          .slice(i + 1, i + 1 + end)
+          .join('\n')
+          .trim()
+        out.push({ type: 'blockMath', attrs: { latex } })
+        i += end + 2
+        continue
+      }
+    }
+
+    const meta = TABLE_META.exec(line)
+    if (meta && tableAt(lines, i + 1)) {
+      const table = parseTable(lines, i + 1, attrsFrom(meta[1]))
+      out.push(table.node)
+      i = table.next
+      continue
+    }
+    if (meta) {
+      i += 1
+      continue
+    }
+    if (tableAt(lines, i)) {
+      const table = parseTable(lines, i, {})
+      out.push(table.node)
+      i = table.next
+      continue
+    }
+
+    const details = DETAILS_OPEN.exec(line)
+    if (details && depth < 64) {
+      const end = closingLine(
+        lines,
+        i + 1,
+        (next) => DETAILS_OPEN.test(next),
+        (next) => DETAILS_CLOSE.test(next)
+      )
+      const body = lines.slice(i + 1, end)
+      let rest = details[3] ?? ''
+      if (!rest.trim() && body.length && /^\s*<summary>/i.test(body[0])) rest = body.shift()!
+      const summary = /^\s*<summary>(.*?)<\/summary>\s*$/i.exec(rest)
+      if (!summary && rest.trim()) body.unshift(rest)
+      const level = toggleLevel(details[1])
+      const inner = parseBlocks(body, depth + 1)
+      const attrs = { ...(details[2] ? { open: true } : {}), ...(level ? { level } : {}) }
+      out.push({
+        type: 'details',
+        ...(Object.keys(attrs).length ? { attrs } : {}),
+        content: [
+          {
+            type: 'detailsSummary',
+            content: inlineOnly(parseInline(summary?.[1] ?? '')).filter(
+              (node) => node.type === 'text'
+            )
+          },
+          { type: 'detailsContent', content: inner.length ? inner : [paragraph([])] }
+        ]
+      })
+      i = end + 1
       continue
     }
 
@@ -1094,15 +1617,32 @@ function parseBlocks(lines: string[], depth = 0): DocNode[] {
         })
         continue
       }
+      if (kind === 'columns' || kind === 'column') {
+        const start = i
+        while (i < lines.length && !closing.test(lines[i])) i += 1
+        const inner = depth < 64 ? parseBlocks(lines.slice(start, i), depth + 1) : []
+        i += 1
+        if (kind === 'column') {
+          out.push({ type: 'column', content: inner.length ? inner : [paragraph([])] })
+        } else {
+          out.push(...columnsNode(inner))
+        }
+        continue
+      }
       if (i < lines.length && closing.test(lines[i])) i += 1
-      if (kind === 'chart') {
+      if (kind === 'toc') {
+        out.push({ type: 'tableOfContents' })
+      } else if (kind === 'chart') {
         out.push({
           type: 'chartEmbed',
           attrs: {
             pageId: attrs.pageId ?? '',
             kind: attrs.kind ?? 'bar',
             x: attrs.x ?? '',
-            y: attrs.y ?? ''
+            y: attrs.y ?? '',
+            ...Object.fromEntries(
+              CHART_OPTIONS.filter((key) => attrs[key]).map((key) => [key, attrs[key]])
+            )
           }
         })
       } else {
@@ -1120,7 +1660,7 @@ function parseBlocks(lines: string[], depth = 0): DocNode[] {
       out.push({
         type: 'heading',
         attrs: { level: Math.min(3, heading[1].length) },
-        content: parseInline(body)
+        content: inlineOnly(parseInline(body))
       })
       i += 1
       continue
@@ -1138,8 +1678,18 @@ function parseBlocks(lines: string[], depth = 0): DocNode[] {
         inner.push(lines[i].replace(/^ {0,3}> ?/, ''))
         i += 1
       }
+      const alert = ALERT.exec(inner[0] ?? '')
+      if (alert) inner.shift()
       const content =
         depth < 64 ? parseBlocks(inner, depth + 1) : [paragraph(textContent(inner.join(' ')))]
+      if (alert) {
+        out.push({
+          type: 'callout',
+          attrs: { kind: ALERT_KINDS[alert[1].toUpperCase()] ?? 'note' },
+          content: content.length ? content : [paragraph([])]
+        })
+        continue
+      }
       out.push({ type: 'blockquote', content: content.length ? content : [paragraph([])] })
       continue
     }
@@ -1183,20 +1733,31 @@ function parseBlocks(lines: string[], depth = 0): DocNode[] {
           i += 1
         }
         while (body.length > 0 && BLANK.test(body[body.length - 1])) body.pop()
+        const task = bullet ? TASK.exec(body[0] ?? '') : null
+        if (task) body[0] = body[0].slice(task[0].length)
         const blocks =
           depth < 64 ? parseBlocks(body, depth + 1) : [paragraph(textContent(body.join(' ')))]
         if (blocks[0]?.type !== 'paragraph') blocks.unshift(paragraph([]))
-        items.push({ type: 'listItem', content: blocks })
+        items.push(
+          task
+            ? { type: 'taskItem', attrs: { checked: task[1] !== ' ' }, content: blocks }
+            : { type: 'listItem', content: blocks }
+        )
         let gap = i
         while (gap < lines.length && BLANK.test(lines[gap])) gap += 1
         if (gap >= lines.length || !itemStart(lines[gap])) break
         i = gap
       }
-      out.push(
-        bullet
-          ? { type: 'bulletList', content: items }
-          : { type: 'orderedList', attrs: { start }, content: items }
-      )
+      if (bullet && items.every((item) => item.type === 'taskItem')) {
+        out.push({ type: 'taskList', content: items })
+      } else {
+        const plain = items.map((item) => (item.type === 'taskItem' ? taskAsText(item) : item))
+        out.push(
+          bullet
+            ? { type: 'bulletList', content: plain }
+            : { type: 'orderedList', attrs: { start }, content: plain }
+        )
+      }
       continue
     }
 
@@ -1210,20 +1771,37 @@ function parseBlocks(lines: string[], depth = 0): DocNode[] {
         i += 1
         break
       }
-      if (startsBlock(lines[i], true)) break
+      if (startsBlock(lines[i], true) || tableAt(lines, i)) break
       collected.push(lines[i])
       i += 1
     }
     const source = paragraphSource(collected)
     if (level) {
-      out.push({ type: 'heading', attrs: { level }, content: parseInline(source) })
+      out.push({ type: 'heading', attrs: { level }, content: inlineOnly(parseInline(source)) })
     } else if (/^<br\s*\/?>$/i.test(source)) {
       out.push(paragraph([]))
     } else {
-      out.push(paragraph(parseInline(source)))
+      out.push(...paragraphBlocks(parseInline(source)))
     }
   }
   return out
+}
+
+const ALERT_KINDS: Record<string, string> = {
+  NOTE: 'note',
+  IMPORTANT: 'note',
+  TIP: 'tip',
+  WARNING: 'warning',
+  CAUTION: 'danger',
+  DANGER: 'danger'
+}
+
+/** A task item in a list that is not all tasks keeps its box as text. */
+function taskAsText(item: DocNode): DocNode {
+  const box: DocNode = { type: 'text', text: item.attrs?.checked ? '[x] ' : '[ ] ' }
+  const [first, ...rest] = children(item)
+  const head = first?.type === 'paragraph' ? paragraph([box, ...children(first)]) : first
+  return { type: 'listItem', content: [head ?? paragraph([box]), ...rest] }
 }
 
 export function markdownToDoc(markdown: string): string {

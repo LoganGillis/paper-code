@@ -207,7 +207,7 @@ describe('members', () => {
   })
 
   it('offers $Table statics', () => {
-    expect(labels(`$Table.¶`)).toEqual(['fromCsv', 'fromRows'])
+    expect(labels(`$Table.¶`)).toEqual(['fromCsv', 'fromRows', 'from', 'fromJson'])
   })
 
   it('offers nothing after a value it cannot type, a number, or a table’s non-member', () => {
@@ -319,7 +319,17 @@ describe('string arguments', () => {
   })
 
   it('offers units, directions, weekdays, aggregations, and format tokens', () => {
-    const units = ['year', 'month', 'week', 'day', 'hour', 'minute', 'second', 'millisecond']
+    const units = [
+      'year',
+      'quarter',
+      'month',
+      'week',
+      'day',
+      'hour',
+      'minute',
+      'second',
+      'millisecond'
+    ]
     expect(labels(`$today.add(1, "¶")`)).toEqual(units)
     expect(labels(`$today.startOf("¶")`)).toEqual(units)
     expect(labels(`$now.diff($today, "¶")`)).toEqual(units)
@@ -334,8 +344,15 @@ describe('string arguments', () => {
       'count',
       'first',
       'last',
-      'median'
+      'median',
+      'std',
+      'variance',
+      'mode',
+      'distinct',
+      'list'
     ])
+    expect(labels(`${IMPORT}orders.pivot("region", "status", "qty", "¶")`)).toContain('mean')
+    expect(labels(`$date.range($today, $tomorrow, 1, "¶")`)).toContain('quarter')
     const empty = labels(`$today.format("¶")`)
     expect(empty).toEqual(expect.arrayContaining(['YYYY-MM-DD', 'MMMM', 'dddd']))
     const later = complete(`$today.format("YYYY-M¶")`)
@@ -525,5 +542,48 @@ describe('helpers', () => {
     expect(importName('class', free)).toBe('classPage')
     expect(importName('!!!', free)).toBe('page')
     expect(importName('orders', (name) => name === 'orders')).toBe('orders2')
+  })
+})
+
+describe('helper library', () => {
+  it('lists the methods of $csv, $json, $date, and $fmt after a dot', () => {
+    expect(labels(`$csv.¶`)).toEqual(['save', 'parse', 'stringify'])
+    expect(labels(`$json.¶`)).toEqual(
+      expect.arrayContaining(['save', 'get', 'set', 'diff', 'toTable'])
+    )
+    expect(labels(`$date.¶`)).toEqual(['parse', 'range'])
+    expect(labels(`$fmt.¶`)).toEqual(
+      expect.arrayContaining(['number', 'money', 'percent', 'bytes'])
+    )
+    expect(labels(`$fmt.¶`)).not.toContain('call')
+    expect(labels(`$f¶`)).toContain('$fmt')
+  })
+
+  it('offers columns in the new table methods', () => {
+    expect(labels(`${IMPORT}orders.pivot("¶")`)).toEqual(expect.arrayContaining(ORDERS))
+    expect(labels(`${IMPORT}orders.top("¶")`)[0]).toBe('order_id')
+    expect(labels(`${IMPORT}orders.cast({ ¶ })`)).toEqual(expect.arrayContaining(['qty', 'date']))
+    expect(labels(`${IMPORT}orders.lookup(products, "¶")`)).toEqual(['sku'])
+  })
+
+  it('follows columns through joins and reshapes', () => {
+    const joined = labels(`${IMPORT}orders.fullJoin(products, "sku").sort("¶")`)
+    expect(joined).toEqual(expect.arrayContaining(['product', 'unit_price', 'qty']))
+    const pivoted = labels(`${IMPORT}orders.pivot("region", "status", "qty").sort("¶")`)
+    expect(pivoted).toEqual(expect.arrayContaining(['region', 'paid', 'pending', 'refunded']))
+    const looked = labels(
+      `${IMPORT}orders.lookup(products, "sku", "unit_price").assign({ total: (row) => row.¶ })`
+    )
+    expect(looked).toContain('unit_price')
+    expect(labels(`${IMPORT}orders.describe().where("¶")`)).toEqual(
+      expect.arrayContaining(['column', 'mean', 'q3'])
+    )
+    expect(labels(`${IMPORT}orders.find((row) => row.¶)`)).toEqual(expect.arrayContaining(ORDERS))
+    expect(labels(`${IMPORT}orders.groupBy("region").map((rows, key) => key.¶)`)).toContain(
+      'region'
+    )
+    expect(
+      labels(`${IMPORT}const t = $csv.save("copy", orders.select("qty"))\nt.where("¶")`)
+    ).toEqual(['qty'])
   })
 })

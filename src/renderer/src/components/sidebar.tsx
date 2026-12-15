@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Archive, BookOpen, Plus, Search, Settings, Trash2 } from 'lucide-react'
 import { SpaceSection } from '@/components/file-tree'
+import { TreeFocusProvider } from '@/components/tree-focus'
 import { SearchDialog } from '@/components/search-dialog'
+import { FileDropTarget } from '@/components/tree-tool-items'
 import { SettingsDialog } from '@/components/settings-dialog'
 import { Button } from '@/components/ui/button'
 import {
@@ -81,17 +83,21 @@ export function Sidebar(): React.JSX.Element {
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="flex flex-col gap-2 py-1.5">
+        <TreeFocusProvider>
           {spaces.length === 0 ? (
             <div className="flex min-h-[12rem] items-center justify-center px-4 text-center text-sm text-muted-foreground">
               Create a space to begin.
             </div>
           ) : (
             spaces.map((space) =>
-              trees[space.id] ? <SpaceSection key={space.id} tree={trees[space.id]} /> : null
+              trees[space.id] ? (
+                <FileDropTarget key={space.id} spaceId={space.id}>
+                  <SpaceSection tree={trees[space.id]} />
+                </FileDropTarget>
+              ) : null
             )
           )}
-        </div>
+        </TreeFocusProvider>
       </ScrollArea>
 
       <div className="flex items-center justify-between px-2 py-2">
@@ -197,7 +203,11 @@ export function Sidebar(): React.JSX.Element {
         </DialogContent>
       </Dialog>
 
-      <SearchDialog open={searchOpen} onOpenChange={setSearchOpen} />
+      <SearchDialog
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
     </aside>
   )

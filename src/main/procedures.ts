@@ -1,17 +1,31 @@
 import { basename } from 'node:path'
 import { app, BrowserWindow, dialog, type OpenDialogOptions } from 'electron'
 import { z } from 'zod'
+import { transform } from 'sucrase'
 import { is } from '@electron-toolkit/utils'
 import { getDatabasePath, getPrisma, withTransaction, type Tx } from './db'
+import type { Folder as FolderRecord, Page as PageRecord } from '../generated/prisma/client'
 import { didSeedThisLaunch } from './seed'
 import { checkForUpdates, getUpdateStatus, quitAndInstall } from './updates'
 import { executeSnippetAsync } from './run-pool'
+import {
+  NO_HOME,
+  checkedSaves,
+  failedRunSaves,
+  guideSaveLogs,
+  withSaves,
+  writeRunSaves,
+  type SaveHome
+} from './run-saves'
+import type { RunReply, RunSave } from '../shared/run-limits'
 import { redactRunResult } from '../shared/redact'
 import { exportBackup, exportSpace, importBackup, importSpace } from './transfer'
 import { isSecretEncryptionAvailable, sealSecret } from './secrets'
 import { relinkPages } from './page-links'
 import { allSecretValues, buildRunSecrets, explainLockedSecrets, redactAll } from './run-secrets'
 import { MAX_PAGE_FILE_BYTES, readTextFile } from './safe-path'
+import { exportPage, pickImportFiles } from './page-files'
+import { PAGE_FORMAT_IDS } from '../shared/page-formats'
 import {
   defaultColorForPage,
   defaultIconForPage,
@@ -26,13 +40,16 @@ import type {
   Page,
   PageSummary,
   PageType,
-  PageVersion,
+  PageVersionInfo,
   RunRecord,
+  RunResult,
   Space,
-  SpaceTree
+  SpaceTree,
+  UnsavedPage
 } from '../shared/api'
 import { buildGuideDataPages, isGuideDataPageId, isGuidePageId } from '../shared/guide-data'
 import { PAGE_TYPE_IDS, PAGE_TYPES } from '../shared/page-types'
+import { convertPageContent } from '../shared/page-convert'
 import {
   assertEditable,
   assertFolderInSpace,
@@ -44,12 +61,22 @@ import {
   shouldSnapshot,
   trashFolderTree,
   uniqueTitle,
+  VERSION_GAP_MS,
   versionsToList,
   versionsToPrune
 } from './page-rules'
+import { deflateImages, dropUnusedImages, insertVersion, versionContent } from './version-store'
 import { lockedInFolderMessage, lockedInSpaceMessage } from '../shared/locks'
+import {
+  placeFolder,
+  placePage,
+  restoreFolderTree,
+  snapshotFolderTree,
+  trashedFolderInput
+} from './tree-undo'
 
 const idInput = z.object({ id: z.string().min(1) })
+const placeId = z.string().min(1).nullable().optional()
 const pageTypes = PAGE_TYPE_IDS
 const iconName = z.enum(ICON_NAMES)
 const iconColor = z.enum(ICON_COLOR_IDS)
@@ -293,6 +320,19 @@ function isUniqueConstraint(error: unknown): boolean {
   )
 }
 
+/** The page, or a short error the sidebar can show when it was deleted for good. */
+async function pageOrGone(tx: Tx, id: string): Promise<PageRecord> {
+  const page = await tx.page.findUnique({ where: { id } })
+  if (!page) throw new Error('That page no longer exists.')
+  return page
+}
+
+async function folderOrGone(tx: Tx, id: string): Promise<FolderRecord> {
+  const folder = await tx.folder.findUnique({ where: { id } })
+  if (!folder) throw new Error('That folder no longer exists.')
+  return folder
+}
+
 function serializeSecret(secret: { id: string; key: string; spaceId: string; updatedAt: Date }): {
   id: string
   key: string
@@ -307,20 +347,18 @@ function serializeSecret(secret: { id: string; key: string; spaceId: string; upd
   }
 }
 
-function serializeVersion(row: {
+function serializeVersionInfo(row: {
   id: string
   pageId: string
   title: string
-  content: string
-  description: string
+  size: number
   createdAt: Date
-}): PageVersion {
+}): PageVersionInfo {
   return {
     id: row.id,
     pageId: row.pageId,
     title: row.title,
-    content: row.content,
-    description: row.description,
+    size: row.size,
     createdAt: row.createdAt.toISOString()
   }
 }
@@ -363,35 +401,30 @@ async function snapshotPage(
   tx: Tx,
   page: { id: string; title: string; content: string; description: string },
   force = false
-): Promise<{
-  id: string
-  pageId: string
-  title: string
-  content: string
-  description: string
-  createdAt: Date
-}> {
+): Promise<{ id: string; pageId: string; title: string; size: number; createdAt: Date }> {
   const now = new Date()
   const last = await tx.pageVersion.findFirst({
     where: { pageId: page.id },
     orderBy: { createdAt: 'desc' }
   })
-  if (last && !shouldSnapshot(last, page, force, now)) return last
-  const created = await tx.pageVersion.create({
-    data: {
-      pageId: page.id,
-      title: page.title,
-      content: page.content,
-      description: page.description
-    }
-  })
+  // Too soon for an autosave whatever changed: skip hashing the page's images.
+  if (last && !force && now.getTime() - last.createdAt.getTime() < VERSION_GAP_MS) return last
+  const deflated = deflateImages(page.content)
+  if (last && !shouldSnapshot(last, { ...page, content: deflated.content }, force, now)) {
+    return last
+  }
+  const created = await insertVersion(
+    tx,
+    { pageId: page.id, title: page.title, description: page.description, content: page.content },
+    deflated
+  )
   const history = await tx.pageVersion.findMany({
     where: { pageId: page.id },
     select: { id: true, createdAt: true }
   })
-  await deleteByIds(versionsToPrune(history, now), (chunk) =>
-    tx.pageVersion.deleteMany({ where: { id: { in: chunk } } })
-  )
+  const stale = versionsToPrune(history, now)
+  await deleteByIds(stale, (chunk) => tx.pageVersion.deleteMany({ where: { id: { in: chunk } } }))
+  if (stale.length > 0) await dropUnusedImages(tx)
   return created
 }
 
@@ -407,6 +440,36 @@ async function pruneRuns(tx: Tx, pageId: string): Promise<void> {
     stale.map((run) => run.id),
     (chunk) => tx.runRecord.deleteMany({ where: { id: { in: chunk } } })
   )
+}
+
+/**
+ * Writes the pages a run saved, in one transaction after the run, and adds what happened to the
+ * result. Nothing is written when the run failed or ran from the Guide (`home` of 'guide').
+ */
+async function saveRunPages(
+  result: RunResult,
+  pending: { saves: RunSave[]; unsaved: UnsavedPage[] },
+  home: SaveHome | 'guide' | null
+): Promise<RunResult> {
+  const { saves, unsaved } = pending
+  if (saves.length === 0) return withSaves(result, [], unsaved)
+  if (result.error !== undefined)
+    return withSaves(result, [], [...failedRunSaves(saves), ...unsaved])
+  if (home === 'guide') {
+    return withSaves({ ...result, logs: [...result.logs, ...guideSaveLogs(saves)] }, [], unsaved)
+  }
+  if (!home) {
+    return withSaves(
+      result,
+      [],
+      [
+        ...saves.map((save) => ({ title: save.title, type: save.type, reason: NO_HOME })),
+        ...unsaved
+      ]
+    )
+  }
+  const written = await withTransaction((tx) => writeRunSaves(tx, home, saves, snapshotPage))
+  return withSaves(result, written.saved, [...written.unsaved, ...unsaved])
 }
 
 /** Pages with a run in flight, so a second run of the same script is refused. */
@@ -457,6 +520,13 @@ export const procedures: AppApi = {
         content: await readTextFile(filePath, MAX_PAGE_FILE_BYTES),
         type: /\.json$/i.test(filePath) ? ('json' as const) : ('csv' as const)
       }
+    },
+    pickFiles: async () => pickImportFiles(),
+    exportPage: async (input) => {
+      const data = z
+        .object({ id: z.string().min(1), format: z.enum(PAGE_FORMAT_IDS).optional() })
+        .parse(input)
+      return exportPage(data.id, data.format)
     }
   },
   spaces: {
@@ -638,29 +708,58 @@ export const procedures: AppApi = {
           iconColor: iconColor.optional()
         })
         .parse(input)
-      const folder = await getPrisma().folder.update({
-        where: { id: data.id },
-        data: {
-          ...(data.name !== undefined ? { name: data.name } : {}),
-          ...(data.icon !== undefined ? { icon: data.icon } : {}),
-          ...(data.iconColor !== undefined ? { iconColor: data.iconColor } : {})
-        }
+      const folder = await withTransaction(async (tx) => {
+        await folderOrGone(tx, data.id)
+        return tx.folder.update({
+          where: { id: data.id },
+          data: {
+            ...(data.name !== undefined ? { name: data.name } : {}),
+            ...(data.icon !== undefined ? { icon: data.icon } : {}),
+            ...(data.iconColor !== undefined ? { iconColor: data.iconColor } : {})
+          }
+        })
       })
       return serializeFolder(folder)
     },
     delete: async (input) => {
       const data = idInput.parse(input)
-      await withTransaction((tx) => trashFolderTree(tx, data.id, new Date()))
+      return withTransaction(async (tx) => {
+        const removed = await snapshotFolderTree(tx, data.id)
+        await trashFolderTree(tx, data.id, new Date())
+        return removed
+      })
+    },
+    restore: async (input) => {
+      const data = trashedFolderInput.parse(input)
+      return withTransaction((tx) => restoreFolderTree(tx, data))
     },
     duplicate: async (input) => {
-      const data = idInput.parse(input)
+      const data = z
+        .object({ id: z.string().min(1), parentId: placeId, beforeId: placeId })
+        .parse(input)
       return withTransaction(async (tx) => {
-        const folder = await tx.folder.findUniqueOrThrow({ where: { id: data.id } })
+        const folder = await folderOrGone(tx, data.id)
+        const placed = data.parentId !== undefined || data.beforeId !== undefined
+        const parentId = data.parentId === undefined ? folder.parentId : data.parentId
+        if (data.parentId) {
+          const all = await tx.folder.findMany({ where: { spaceId: folder.spaceId } })
+          assertFolderInSpace(
+            await tx.folder.findUnique({ where: { id: data.parentId } }),
+            folder.spaceId,
+            'folder'
+          )
+          // The copy would be copied into itself, without end.
+          if (folderSubtree(all, folder.id).includes(data.parentId)) {
+            throw new Error('A folder cannot be copied into itself.')
+          }
+        }
         const ids = new Map<string, string>()
         const copies: PageRow[] = []
-        const copy = await duplicateFolderTree(tx, folder.id, folder.parentId, true, ids, copies)
+        const copy = await duplicateFolderTree(tx, folder.id, parentId, true, ids, copies)
         await relinkPages(tx, copies, ids)
-        return copy
+        if (!placed) return copy
+        await placeFolder(tx, { id: copy.id, spaceId: folder.spaceId }, parentId, data.beforeId)
+        return serializeFolder(await tx.folder.findUniqueOrThrow({ where: { id: copy.id } }))
       })
     },
     move: async (input) => {
@@ -673,7 +772,7 @@ export const procedures: AppApi = {
         .parse(input)
       // The lock check and the move share one transaction, so a page locked meanwhile still counts.
       await withTransaction(async (tx) => {
-        const folder = await tx.folder.findUniqueOrThrow({ where: { id: data.id } })
+        const folder = await folderOrGone(tx, data.id)
         const parentId = data.parentId === undefined ? folder.parentId : data.parentId
         if (parentId !== folder.parentId) {
           const all = await assertFolderMove(tx, folder, parentId)
@@ -687,18 +786,7 @@ export const procedures: AppApi = {
           })
           if (locked) throw new Error(lockedInFolderMessage(folder.name, locked.title, 'move'))
         }
-        await tx.folder.update({ where: { id: folder.id }, data: { parentId } })
-        const siblings = await tx.folder.findMany({
-          where: { spaceId: folder.spaceId, parentId },
-          orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }]
-        })
-        const rest = siblings.filter((item) => item.id !== folder.id)
-        const at = data.beforeId != null ? rest.findIndex((item) => item.id === data.beforeId) : -1
-        rest.splice(at < 0 ? rest.length : at, 0, folder)
-        for (const [index, item] of rest.entries()) {
-          if (item.sortOrder === index && item.id !== folder.id) continue
-          await tx.folder.update({ where: { id: item.id }, data: { sortOrder: index } })
-        }
+        await placeFolder(tx, folder, parentId, data.beforeId)
       })
     }
   },
@@ -771,15 +859,68 @@ export const procedures: AppApi = {
       return serializePage(page)
     },
     duplicate: async (input) => {
-      const data = idInput.parse(input)
+      const data = z
+        .object({ id: z.string().min(1), folderId: placeId, beforeId: placeId })
+        .parse(input)
+      const copy = await withTransaction(async (tx) => {
+        const page = await pageOrGone(tx, data.id)
+        const placed = data.folderId !== undefined || data.beforeId !== undefined
+        const folderId = data.folderId === undefined ? page.folderId : data.folderId
+        if (data.folderId) {
+          assertFolderInSpace(
+            await tx.folder.findUnique({ where: { id: data.folderId } }),
+            page.spaceId,
+            'page'
+          )
+        }
+        const copy = await tx.page.create({
+          data: {
+            title: copyName(page.title),
+            type: page.type,
+            content: page.content,
+            description: page.description,
+            icon: page.icon,
+            iconColor: page.iconColor,
+            sortOrder: page.sortOrder,
+            spaceId: page.spaceId,
+            folderId
+          }
+        })
+        if (!placed) return copy
+        await placePage(tx, copy, folderId, data.beforeId)
+        return tx.page.findUniqueOrThrow({ where: { id: copy.id } })
+      })
+      return serializePage(copy)
+    },
+    convert: async (input) => {
+      const data = z.object({ id: z.string().min(1), to: z.enum(pageTypes) }).parse(input)
       const page = await getPrisma().page.findUniqueOrThrow({ where: { id: data.id } })
+      if (page.deletedAt) throw new Error('Restore this page before converting it.')
+      const from = serializePage(page).type
+      let content = convertPageContent(from, data.to, page.content)
+      if (from === 'typescript' && data.to === 'javascript') {
+        content = transform(page.content, {
+          transforms: ['typescript'],
+          disableESTransforms: true,
+          keepUnusedImports: true
+        }).code
+      }
+      // A different title: a script that imports the original by name must keep finding one page.
       const copy = await getPrisma().page.create({
         data: {
-          title: copyName(page.title),
-          type: page.type,
-          content: page.content,
+          title: uniqueTitle(
+            copyName(page.title).slice(0, 117),
+            (
+              await getPrisma().page.findMany({
+                where: { spaceId: page.spaceId, deletedAt: null },
+                select: { title: true }
+              })
+            ).map((row) => row.title)
+          ),
+          type: data.to,
+          content,
           description: page.description,
-          icon: page.icon,
+          icon: defaultIconForPage(data.to),
           iconColor: page.iconColor,
           sortOrder: page.sortOrder,
           spaceId: page.spaceId,
@@ -804,7 +945,7 @@ export const procedures: AppApi = {
         })
         .parse(input)
       const page = await withTransaction(async (tx) => {
-        const previous = await tx.page.findUniqueOrThrow({ where: { id: data.id } })
+        const previous = await pageOrGone(tx, data.id)
         assertEditable(previous, data)
         if (data.type !== undefined) assertTypeChange(previous.type, data.type)
         if (
@@ -834,7 +975,7 @@ export const procedures: AppApi = {
     delete: async (input) => {
       const data = idInput.parse(input)
       await withTransaction(async (tx) => {
-        assertNotLocked(await tx.page.findUniqueOrThrow({ where: { id: data.id } }), 'delete')
+        assertNotLocked(await pageOrGone(tx, data.id), 'delete')
         await tx.page.update({
           where: { id: data.id },
           data: { deletedAt: new Date(), archived: false }
@@ -842,18 +983,40 @@ export const procedures: AppApi = {
       })
     },
     restore: async (input) => {
-      const data = idInput.parse(input)
+      const data = z
+        .object({
+          id: z.string().min(1),
+          archived: z.boolean().optional(),
+          updatedAt: z
+            .string()
+            .refine((value) => !Number.isNaN(Date.parse(value)), 'Invalid date')
+            .optional()
+        })
+        .parse(input)
       const page = await withTransaction(async (tx) => {
-        assertNotLocked(await tx.page.findUniqueOrThrow({ where: { id: data.id } }), 'restore')
-        return tx.page.update({ where: { id: data.id }, data: { deletedAt: null } })
+        const previous = await pageOrGone(tx, data.id)
+        assertNotLocked(previous, 'restore')
+        const undoing = data.archived !== undefined || data.updatedAt !== undefined
+        // An undo puts back what trashing changed, so it only applies to a page still in the trash.
+        if (undoing && !previous.deletedAt) throw new Error('That page is not in the trash.')
+        const updatedAt = data.updatedAt ? new Date(data.updatedAt) : null
+        return tx.page.update({
+          where: { id: data.id },
+          data: {
+            deletedAt: null,
+            ...(data.archived !== undefined ? { archived: data.archived } : {}),
+            ...(updatedAt && updatedAt.getTime() <= Date.now() ? { updatedAt } : {})
+          }
+        })
       })
       return serializePage(page)
     },
     purge: async (input) => {
       const data = idInput.parse(input)
       await withTransaction(async (tx) => {
-        assertNotLocked(await tx.page.findUniqueOrThrow({ where: { id: data.id } }), 'purge')
+        assertNotLocked(await pageOrGone(tx, data.id), 'purge')
         await tx.page.delete({ where: { id: data.id } })
+        await dropUnusedImages(tx)
       })
     },
     listVersions: async (input) => {
@@ -864,16 +1027,28 @@ export const procedures: AppApi = {
       })
       const rows = await getPrisma().pageVersion.findMany({
         where: { id: { in: versionsToList(history, new Date()) } },
+        select: { id: true, pageId: true, title: true, size: true, createdAt: true },
         orderBy: { createdAt: 'desc' }
       })
-      return rows.map(serializeVersion)
+      return rows.map(serializeVersionInfo)
+    },
+    getVersion: async (input) => {
+      const data = z.object({ id: z.string().min(1), versionId: z.string().min(1) }).parse(input)
+      const prisma = getPrisma()
+      const version = await prisma.pageVersion.findUnique({ where: { id: data.versionId } })
+      if (!version || version.pageId !== data.id) throw new Error('That version no longer exists.')
+      return {
+        ...serializeVersionInfo(version),
+        content: await versionContent(prisma, version),
+        description: version.description
+      }
     },
     snapshot: async (input) => {
       const data = idInput.parse(input)
       const version = await withTransaction(async (tx) =>
         snapshotPage(tx, await tx.page.findUniqueOrThrow({ where: { id: data.id } }), true)
       )
-      return serializeVersion(version)
+      return serializeVersionInfo(version)
     },
     restoreVersion: async (input) => {
       const data = z.object({ id: z.string().min(1), versionId: z.string().min(1) }).parse(input)
@@ -881,14 +1056,15 @@ export const procedures: AppApi = {
         const page = await tx.page.findUniqueOrThrow({ where: { id: data.id } })
         const version = await tx.pageVersion.findUniqueOrThrow({ where: { id: data.versionId } })
         if (version.pageId !== page.id) throw new Error('Version does not belong to this page.')
-        assertEditable(page, version)
+        const restored = { ...version, content: await versionContent(tx, version) }
+        assertEditable(page, restored)
         await snapshotPage(tx, page, true)
         return tx.page.update({
           where: { id: page.id },
           data: {
-            title: version.title,
-            content: version.content,
-            description: version.description
+            title: restored.title,
+            content: restored.content,
+            description: restored.description
           }
         })
       })
@@ -919,7 +1095,7 @@ export const procedures: AppApi = {
         .parse(input)
       // The lock check, the move, and the new order share one transaction.
       await withTransaction(async (tx) => {
-        const page = await tx.page.findUniqueOrThrow({ where: { id: data.id } })
+        const page = await pageOrGone(tx, data.id)
         assertNotLocked(page, 'move')
         const folderId = data.folderId === undefined ? page.folderId : data.folderId
         if (folderId) {
@@ -929,18 +1105,7 @@ export const procedures: AppApi = {
             'page'
           )
         }
-        await tx.page.update({ where: { id: page.id }, data: { folderId } })
-        const siblings = await tx.page.findMany({
-          where: { spaceId: page.spaceId, folderId, archived: false, deletedAt: null },
-          orderBy: [{ sortOrder: 'asc' }, { title: 'asc' }]
-        })
-        const rest = siblings.filter((item) => item.id !== page.id)
-        const at = data.beforeId != null ? rest.findIndex((item) => item.id === data.beforeId) : -1
-        rest.splice(at < 0 ? rest.length : at, 0, page)
-        for (const [index, item] of rest.entries()) {
-          if (item.sortOrder === index && item.id !== page.id) continue
-          await tx.page.update({ where: { id: item.id }, data: { sortOrder: index } })
-        }
+        await placePage(tx, page, folderId, data.beforeId)
       })
     }
   },
@@ -998,18 +1163,19 @@ export const procedures: AppApi = {
               updatedAt: new Date().toISOString()
             }
         const { bag: secrets, locked } = buildRunSecrets(spaces, data.spaceId)
-        const outcome = explainLockedSecrets(
-          redactRunResult(
-            await executeSnippetAsync(data.language, data.source, {
-              page: current,
-              pages: pagesForRun,
-              spaces: spaces.map((space) => ({ id: space.id, name: space.name })),
-              folders,
-              secrets
-            }),
-            secrets
-          ),
-          locked
+        const reply = await executeSnippetAsync(data.language, data.source, {
+          page: current,
+          pages: pagesForRun,
+          spaces: spaces.map((space) => ({ id: space.id, name: space.name })),
+          folders,
+          secrets
+        })
+        const result: RunReply = { ...reply }
+        delete result.saves
+        const outcome = await saveRunPages(
+          explainLockedSecrets(redactRunResult(result, secrets), locked),
+          checkedSaves(reply, secrets),
+          isGuidePageId(data.pageId) ? 'guide' : page ? current : null
         )
         if (page && isScript && page.content === data.source) {
           await withTransaction(async (tx) => {

@@ -6,6 +6,7 @@ import {
   type RpcResult,
   type UpdateStatus
 } from '../shared/api'
+import type { DockSide } from '../shared/output-dock'
 
 const flushers = new Set<() => Promise<void>>()
 
@@ -54,6 +55,9 @@ const api = {
     ipcRenderer.send('paper:output-update', snapshot)
   },
   dockOutput: (key: string): Promise<void> => ipcRenderer.invoke('paper:output-dock', key),
+  dockOutputSide: (side: DockSide): void => {
+    ipcRenderer.send('paper:output-dock-side', side)
+  },
   outputIsOpen: (key: string): Promise<boolean> => ipcRenderer.invoke('paper:output-is-open', key),
   outputHello: (): Promise<OutputSnapshot | null> => ipcRenderer.invoke('paper:output-hello'),
   clearOutput: (): void => {
@@ -76,6 +80,11 @@ const api = {
     const listener = (_event: unknown, key: string): void => callback(key)
     ipcRenderer.on('paper:output-cleared', listener)
     return () => ipcRenderer.removeListener('paper:output-cleared', listener)
+  },
+  onOutputDockSide: (callback: (key: string, side: DockSide) => void): (() => void) => {
+    const listener = (_event: unknown, key: string, side: DockSide): void => callback(key, side)
+    ipcRenderer.on('paper:output-dock-side', listener)
+    return () => ipcRenderer.removeListener('paper:output-dock-side', listener)
   }
 }
 

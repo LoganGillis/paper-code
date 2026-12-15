@@ -1,6 +1,7 @@
 import type { FolderNode, PageSummary, PageType, SpaceTree } from '@shared/api'
 import { buildGuideDataPages, isGuideDataPageId } from '@shared/guide-data'
 import { displayTitle } from '@shared/titles'
+import { guidePageSummary } from '@/lib/guide/nav'
 
 /** Longest page title main accepts. */
 export const PAGE_TITLE_MAX = 120
@@ -161,8 +162,10 @@ export function patchTreePage(
 export function findPageHit(trees: Record<string, SpaceTree>, pageId: string): PageHit | undefined {
   const hit = collectPages(trees).find((item) => item.page.id === pageId)
   if (hit) return hit
-  if (!isGuideDataPageId(pageId)) return undefined
   const host = Object.values(trees)[0]?.space
+  const guide = guidePageSummary(pageId)
+  if (guide) return { page: guide, spaceId: host?.id ?? '', spaceName: 'Guide' }
+  if (!isGuideDataPageId(pageId)) return undefined
   const page = buildGuideDataPages(host?.id ?? '').find((item) => item.id === pageId)
   if (!page) return undefined
   return { page, spaceId: page.spaceId, spaceName: 'Guide' }
@@ -183,4 +186,32 @@ export function filterPageHits(
       item.page.type.includes(needle)
     )
   })
+}
+
+/** A folder anywhere in the sidebar, with the space it is in. */
+export function findFolderNode(
+  trees: Record<string, SpaceTree>,
+  folderId: string
+): { folder: FolderNode; spaceId: string } | null {
+  for (const tree of Object.values(trees)) {
+    const folder = findFolder(tree.folders, folderId)
+    if (folder) return { folder, spaceId: tree.space.id }
+  }
+  return null
+}
+
+/** A page's summary wherever it sits: live, archived, or in the trash. */
+export function findAnyPage(
+  trees: Record<string, SpaceTree>,
+  pageId: string
+): { page: PageSummary; spaceId: string } | null {
+  const hit = collectPages(trees).find((item) => item.page.id === pageId)
+  if (hit) return { page: hit.page, spaceId: hit.spaceId }
+  for (const tree of Object.values(trees)) {
+    const page =
+      (tree.archivedPages ?? []).find((item) => item.id === pageId) ??
+      (tree.trashedPages ?? []).find((item) => item.id === pageId)
+    if (page) return { page, spaceId: tree.space.id }
+  }
+  return null
 }

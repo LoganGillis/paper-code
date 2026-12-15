@@ -4,8 +4,26 @@ export const GUIDE_PAGE_ID = 'paper:guide'
 export const GUIDE_ORDERS_ID = 'paper:guide:orders'
 export const GUIDE_PRODUCTS_ID = 'paper:guide:products'
 
+/** Guide subpages are `paper:guide/<slug>` or `paper:guide/<section>/<slug>`. */
+export const GUIDE_SUBPAGE_PREFIX = 'paper:guide/'
+
+const GUIDE_PATH = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*$/
+
+/** The Guide home or one of its subpages. The sample tables (`paper:guide:…`) are not. */
 export function isGuidePageId(id: string): boolean {
-  return id === GUIDE_PAGE_ID
+  return id === GUIDE_PAGE_ID || guidePagePath(id) !== null
+}
+
+/** `''` for the Guide home, `'helpers/dates'` for a subpage, null for anything else. */
+export function guidePagePath(id: string): string | null {
+  if (id === GUIDE_PAGE_ID) return ''
+  if (!id.startsWith(GUIDE_SUBPAGE_PREFIX)) return null
+  const path = id.slice(GUIDE_SUBPAGE_PREFIX.length)
+  return GUIDE_PATH.test(path) ? path : null
+}
+
+export function guidePageId(path: string): string {
+  return path ? `${GUIDE_SUBPAGE_PREFIX}${path}` : GUIDE_PAGE_ID
 }
 
 export const GUIDE_ORDERS_CSV = `order_id,date,customer,region,sku,qty,status

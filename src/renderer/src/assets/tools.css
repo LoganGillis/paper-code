@@ -1,0 +1,409 @@
+/* Page menus, the command palette, and the CSV and JSON toolbars. */
+
+/* Page tools: info facts, the shortcuts sheet, the sidebar file drop. */
+.tools-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.45rem 1.25rem;
+  font-size: 13px;
+}
+
+.tools-facts dt {
+  color: var(--muted-foreground);
+}
+
+.tools-facts dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--foreground);
+}
+
+.tools-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 1.25rem 2rem;
+}
+
+.tools-shortcuts h3 {
+  margin-bottom: 0.4rem;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+.tools-shortcuts dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 0.4rem 1rem;
+  font-size: 13px;
+}
+
+.tools-shortcuts dd {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.35rem;
+}
+
+.tools-file-drop {
+  border-radius: 0.5rem;
+  outline: 1.5px dashed transparent;
+  outline-offset: -2px;
+  transition:
+    outline-color 150ms ease,
+    background-color 150ms ease;
+}
+
+.tools-file-drop[data-dropping] {
+  outline-color: color-mix(in oklch, var(--foreground) 35%, transparent);
+  background-color: color-mix(in oklch, var(--foreground) 4%, transparent);
+}
+
+.tools-palette-hint {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  border-top: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
+  padding: 0.45rem 0.75rem;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.tools-palette-hint span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+/* A long menu scrolls inside the window instead of running off it. */
+[data-radix-menu-content] {
+  max-height: var(
+    --radix-dropdown-menu-content-available-height,
+    var(--radix-context-menu-content-available-height, none)
+  );
+  overflow-y: auto;
+}
+
+/* Data pages: the CSV grid and its charts. */
+.csv-grid {
+  --csv-line: color-mix(in oklab, var(--border) 70%, transparent);
+  --csv-head-bg: color-mix(in oklab, var(--page-accent, var(--foreground)) 8%, var(--sidebar));
+  font-size: 13px;
+}
+
+.csv-scroll {
+  position: relative;
+  overscroll-behavior: contain;
+}
+
+.csv-head {
+  background: var(--csv-head-bg);
+}
+
+.csv-corner {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  background: var(--csv-head-bg);
+  border-right: 1px solid var(--csv-line);
+  border-bottom: 1px solid var(--csv-line);
+  cursor: pointer;
+}
+
+.csv-head-cell {
+  position: absolute;
+  top: 0;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px 0 8px;
+  border-right: 1px solid var(--csv-line);
+  border-bottom: 1px solid var(--csv-line);
+  background: var(--csv-head-bg);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: default;
+}
+
+.csv-head-cell.csv-cell-selected {
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 18%, var(--sidebar));
+}
+
+.csv-head-selected {
+  box-shadow: inset 0 -2px 0 var(--page-accent, var(--foreground));
+}
+
+.csv-head-menu {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  color: var(--muted-foreground);
+  opacity: 0;
+  transition: opacity 100ms;
+}
+
+.csv-head-cell:hover .csv-head-menu,
+.csv-head-menu[data-state='open'] {
+  opacity: 1;
+}
+
+.csv-head-menu:hover {
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+  color: var(--foreground);
+}
+
+.csv-resize {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  z-index: 2;
+  width: 6px;
+  cursor: col-resize;
+}
+
+.csv-resize:hover,
+.csv-resize:active {
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 45%, transparent);
+}
+
+.csv-filter-input {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--csv-line);
+  background: var(--paper);
+  font-size: 12px;
+  font-weight: 400;
+  outline: none;
+}
+
+.csv-filter-input:focus {
+  box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--page-accent, var(--foreground)) 55%, transparent);
+}
+
+.csv-filter-input::placeholder {
+  color: color-mix(in oklab, var(--muted-foreground) 60%, transparent);
+}
+
+.csv-row {
+  position: absolute;
+  left: 0;
+}
+
+.csv-row .csv-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 100%;
+  padding-right: 8px;
+  border-right: 1px solid var(--csv-line);
+  border-bottom: 1px solid var(--csv-line);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.csv-row .csv-gutter:hover,
+.csv-gutter-selected {
+  color: var(--foreground);
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 18%, var(--sidebar));
+}
+
+.csv-cell {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  overflow: hidden;
+  padding: 0 8px;
+  border-right: 1px solid var(--csv-line);
+  border-bottom: 1px solid var(--csv-line);
+  line-height: 27px;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+
+.csv-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.csv-cell-match {
+  background: color-mix(in oklab, oklch(0.8 0.12 85) 35%, transparent);
+}
+
+.csv-cell-selected.csv-cell-match {
+  background: color-mix(in oklab, oklch(0.8 0.12 85) 45%, color-mix(in oklab, var(--page-accent, var(--foreground)) 22%, transparent));
+}
+
+.csv-cell-active {
+  box-shadow: inset 0 0 0 2px var(--page-accent, var(--foreground));
+}
+
+.csv-grid:not(:focus-within) .csv-cell-active {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--page-accent, var(--foreground)) 60%, transparent);
+}
+
+.csv-cell .csv-fill {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  cursor: crosshair;
+}
+
+.csv-edit {
+  position: absolute;
+  z-index: 5;
+  padding: 0 8px;
+  border-radius: 0;
+  background: var(--paper);
+  box-shadow: 0 0 0 2px var(--page-accent, var(--foreground)), 0 6px 18px rgb(0 0 0 / 0.12);
+  font-size: 13px;
+  outline: none;
+  user-select: text;
+}
+
+/* Data pages: the JSON tree and its tools. */
+.json-tree {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  outline: none;
+  overscroll-behavior: contain;
+}
+
+.json-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding-right: 12px;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+
+.json-row:hover {
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 7%, transparent);
+}
+
+.json-row-active,
+.json-row-active:hover {
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 12%, transparent);
+}
+
+.json-tree:focus .json-row-active {
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 22%, transparent);
+}
+
+.json-twist {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  width: 14px;
+  color: var(--muted-foreground);
+}
+
+.json-twist svg {
+  transition: transform 80ms ease-out;
+}
+
+.json-label {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.json-key {
+  color: var(--foreground);
+}
+
+.json-index,
+.json-root,
+.json-colon,
+.json-count {
+  color: var(--muted-foreground);
+}
+
+.json-count {
+  flex: none;
+}
+
+.json-value,
+.json-preview {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.json-preview {
+  color: color-mix(in oklab, var(--muted-foreground) 80%, transparent);
+}
+
+.json-string {
+  color: #4d6b3c;
+}
+
+.json-number {
+  color: #8a5a18;
+}
+
+.json-boolean {
+  color: var(--page-accent, var(--foreground));
+}
+
+.json-null {
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+
+.dark .json-string {
+  color: #b7c99a;
+}
+
+.dark .json-number {
+  color: #d7b46a;
+}
+
+.dark .json-boolean {
+  color: color-mix(in oklab, var(--page-accent, var(--foreground)) 42%, #ece4d6);
+}
+
+.json-copy {
+  border-radius: 3px;
+  cursor: copy;
+}
+
+.json-copy:hover {
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 16%, transparent);
+}
+
+.json-hit {
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--page-accent, var(--foreground)) 32%, transparent);
+  color: inherit;
+}
+
+.json-status-path {
+  direction: ltr;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

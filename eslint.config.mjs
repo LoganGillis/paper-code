@@ -6,7 +6,7 @@ import eslintPluginReactHooks from 'eslint-plugin-react-hooks'
 import eslintPluginReactRefresh from 'eslint-plugin-react-refresh'
 
 export default defineConfig(
-  { ignores: ['**/node_modules', '**/dist', '**/out', '**/src/generated'] },
+  { ignores: ['**/node_modules', '**/dist', '**/out', '**/src/generated', '.claude'] },
   tseslint.configs.recommended,
   eslintPluginReact.configs.flat.recommended,
   eslintPluginReact.configs.flat['jsx-runtime'],
@@ -34,6 +34,7 @@ export default defineConfig(
           allowExportNames: [
             'useTheme',
             'useWorkspace',
+            'useOptionalWorkspace',
             'useSavedFlash',
             'buttonVariants',
             'badgeVariants',

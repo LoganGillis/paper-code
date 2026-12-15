@@ -50,13 +50,15 @@ export function IconPicker({
   color,
   onChange,
   size = 'sm',
-  variant = 'chip'
+  variant = 'chip',
+  tabIndex
 }: {
   icon: IconName
   color: IconColorId
   onChange: (next: { icon: IconName; iconColor: IconColorId }) => void
-  size?: 'sm' | 'lg'
+  size?: 'sm' | 'lg' | 'xl'
   variant?: 'chip' | 'plain'
+  tabIndex?: number
 }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -80,13 +82,14 @@ export function IconPicker({
           type="button"
           className="rounded-md outline-none ring-offset-background focus-visible:ring-1 focus-visible:ring-ring"
           aria-label="Change icon"
+          tabIndex={tabIndex}
           onClick={(event) => event.stopPropagation()}
         >
           <IconBadge
             icon={icon}
             color={color}
             variant={variant}
-            className={size === 'lg' ? 'size-9' : 'size-6'}
+            className={size === 'xl' ? 'size-14 rounded-xl' : size === 'lg' ? 'size-9' : 'size-6'}
           />
         </button>
       </PopoverTrigger>

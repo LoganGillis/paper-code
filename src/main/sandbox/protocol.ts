@@ -1,4 +1,4 @@
-import type { Page, RunLog, RunResult } from '../../shared/api'
+import type { Page, RunLog, RunResult, SavedPageType } from '../../shared/api'
 import type { FolderRef, SpaceRef } from '../../shared/helpers/csv'
 
 export const RUN_TIMEOUT_MS = 8_000
@@ -21,6 +21,7 @@ export type RunRequest = {
 export type BridgeCall =
   | { op: 'main' }
   | { op: 'page'; kind: 'csv' | 'json' | 'module'; spec: string; from: string }
+  | { op: 'save'; type: SavedPageType; title: string; content: string }
   | { op: 'log'; log: RunLog }
   | { op: 'timer'; id: number; ms: number }
   | { op: 'clearTimer'; id: number }
@@ -35,6 +36,9 @@ export type LoadedPage = {
   /** Raw content for CSV and JSON, compiled CommonJS for scripts. */
   content: string
 }
+
+/** What a `save` call answers: the page a later read finds, or null when nothing was shadowed. */
+export type SavedReply = { id: string } | null
 
 export type BridgeReply = { value?: unknown; error?: string }
 

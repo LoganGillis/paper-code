@@ -10,6 +10,7 @@ import { getPrisma, withTransaction } from './db'
 import { relinkPages, remapPageIds } from './page-links'
 import { KEEP_RUNS, versionsToPrune } from './page-rules'
 import { allSecretValues, redactStoredRun } from './run-secrets'
+import { inflateImages, insertVersion } from './version-store'
 import {
   assertInside,
   isMissingFile,
@@ -279,9 +280,14 @@ export async function exportBackupTo(destRoot: string): Promise<string> {
   })
   // Runs stored by Paper 0.1.8 and older were not redacted; mask every space's secrets.
   const secrets = allSecretValues(spaces)
+  const images = await getPrisma().imageBlob.findMany({
+    where: { versions: { some: {} } },
+    select: { hash: true, data: true }
+  })
   const backup: Backup = {
     version: 1,
     exportedAt: new Date().toISOString(),
+    images: Object.fromEntries(images.map((image) => [image.hash, image.data])),
     spaces: spaces.map((space) => ({
       name: space.name,
       icon: space.icon as IconName,
@@ -428,6 +434,7 @@ export async function importBackupFrom(filePath: string): Promise<number> {
       }
 
       const now = new Date()
+      const images = new Map(Object.entries(backup.images ?? {}))
       for (const { id, page } of created) {
         const markdown = page.type === 'markdown'
         const content = markdown ? remapPageIds(page.content, pageIds) : page.content
@@ -443,14 +450,13 @@ export async function importBackupFrom(filePath: string): Promise<number> {
         const dropped = new Set(versionsToPrune(versions, now))
         for (const version of versions) {
           if (dropped.has(version.id)) continue
-          await tx.pageVersion.create({
-            data: {
-              pageId: id,
-              title: version.title,
-              content: markdown ? remapPageIds(version.content, pageIds) : version.content,
-              description: remapPageIds(version.description, pageIds),
-              createdAt: version.createdAt
-            }
+          const content = inflateImages(version.content, images)
+          await insertVersion(tx, {
+            pageId: id,
+            title: version.title,
+            content: markdown ? remapPageIds(content, pageIds) : content,
+            description: remapPageIds(version.description, pageIds),
+            createdAt: version.createdAt
           })
         }
         const runs = [...page.runs]

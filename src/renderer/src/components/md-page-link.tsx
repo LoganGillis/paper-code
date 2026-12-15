@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input'
 import { findPageHit } from '@/lib/pages'
 import { wantsNewTab } from '@/lib/platform'
 import { useWorkspace } from '@/lib/workspace'
+import { useEditable } from '@/lib/use-editable'
 
 export const PageLink = Node.create({
   name: 'pageLink',
@@ -44,7 +45,7 @@ export const PageLink = Node.create({
 
 function PageLinkView({ node, updateAttributes, editor }: ReactNodeViewProps): React.JSX.Element {
   const { trees, selectPage } = useWorkspace()
-  const canEdit = editor.isEditable
+  const canEdit = useEditable(editor)
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(canEdit && !node.attrs.pageId)
   const pageId = String(node.attrs.pageId || '')
