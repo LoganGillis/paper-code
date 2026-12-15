@@ -697,7 +697,9 @@ describe('sandbox page saves', () => {
   })
 
   it('limits how many pages, how much text, and which names', async () => {
-    const error = async (source: string): Promise<string | undefined> => (await run(source)).error
+    // Saving megabytes is slow on CI runners; the limits, not the clock, are under test.
+    const error = async (source: string): Promise<string | undefined> =>
+      (await run(source, 60_000)).error
     expect(await error(`for (let i = 0; i <= ${MAX_SAVES}; i++) $json.save("p" + i, i)`)).toBe(
       `A run can save at most ${MAX_SAVES} pages`
     )
@@ -732,7 +734,7 @@ describe('sandbox page saves', () => {
     const many = await run(`for (let i = 0; i < 50; i++) $json.save("same", i); $json("same")`)
     expect(many.result).toBe('49')
     expect(many.saves).toHaveLength(1)
-  }, 30_000)
+  }, 120_000)
 
   it('lets a Guide run read back a save over a locked sample', async () => {
     const out = await runInSandbox(
