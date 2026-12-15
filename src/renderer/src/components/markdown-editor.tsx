@@ -47,6 +47,7 @@ import { linkAtSelection, place, type LinkTarget } from '@/lib/link-target'
 import { openLink } from '@/lib/links'
 import { modSymbol } from '@/lib/platform'
 import { HIGHLIGHT_COLORS, TEXT_COLORS, cleanPastedSlice, loadDoc } from '@/lib/markdown-doc'
+import { docCover } from '@/lib/page-cover'
 import { HighlightColor, TextColor } from '@/lib/markdown-marks'
 import { insertBlock } from '@/lib/md-commands'
 import { markdownBlocks, tableFromGrid, tsvGrid } from '@/lib/md-paste'
@@ -458,7 +459,16 @@ export function MarkdownEditor({
     const next = loadDoc(content, schemaFor(compact))
     echo.reset(content)
     setProblem(next.problem)
-    editor.chain().setMeta('addToHistory', false).setContent(next.doc, { emitUpdate: false }).run()
+    // setContent keeps the old doc's attrs, so the cover is carried over by hand.
+    editor
+      .chain()
+      .setMeta('addToHistory', false)
+      .setContent(next.doc, { emitUpdate: false })
+      .command(({ tr }) => {
+        tr.setDocAttribute('cover', docCover(next.doc))
+        return true
+      })
+      .run()
   }, [compact, content, echo, editor])
 
   const slashMatches = useMemo(() => {

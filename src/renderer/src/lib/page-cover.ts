@@ -58,3 +58,11 @@ export type CoverId = (typeof COVERS)[number]['id']
 export function coverFor(value: unknown): (typeof COVERS)[number] | null {
   return COVERS.find((cover) => cover.id === value) ?? null
 }
+
+/** The cover stored on a doc's JSON, or null. */
+export function docCover(
+  doc: { attrs?: Record<string, unknown> } | null | undefined
+): string | null {
+  const cover = doc?.attrs?.cover
+  return typeof cover === 'string' ? cover : null
+}
