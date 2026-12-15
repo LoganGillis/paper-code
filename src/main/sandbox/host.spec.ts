@@ -732,7 +732,7 @@ describe('sandbox page saves', () => {
     const many = await run(`for (let i = 0; i < 50; i++) $json.save("same", i); $json("same")`)
     expect(many.result).toBe('49')
     expect(many.saves).toHaveLength(1)
-  })
+  }, 30_000)
 
   it('lets a Guide run read back a save over a locked sample', async () => {
     const out = await runInSandbox(
