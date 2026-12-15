@@ -20,6 +20,7 @@ import { RunButton } from '@/components/run-button'
 import { runSourceFor } from '@/lib/run-drafts'
 import { useRunClock } from '@/lib/run-clock'
 import { useRunPage } from '@/lib/run-page'
+import { useEditable } from '@/lib/use-editable'
 
 export const ScriptRun = Node.create({
   name: 'scriptRun',
@@ -53,7 +54,7 @@ export const ScriptRun = Node.create({
 
 function ScriptRunView({ node, updateAttributes, editor }: ReactNodeViewProps): React.JSX.Element {
   const { trees, pagesById } = useWorkspace()
-  const canEdit = editor.isEditable
+  const canEdit = useEditable(editor)
   const [query, setQuery] = useState('')
   const [picking, setPicking] = useState(false)
   const pageId = String(node.attrs.pageId || '')

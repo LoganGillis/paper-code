@@ -1,6 +1,6 @@
 import { FileUp, FolderInput, Route } from 'lucide-react'
 import { useState } from 'react'
-import type { FolderNode, PageSummary, SpaceTree } from '@shared/api'
+import type { FolderNode, PageSummary } from '@shared/api'
 import { LockHint } from '@/components/lock-hint'
 import { PageToolItems } from '@/components/page-tool-items'
 import { ContextMenuItem, ContextMenuSeparator } from '@/components/ui/context-menu'
@@ -85,18 +85,6 @@ export function FolderToolItems({
         Copy path
       </Item>
     </>
-  )
-}
-
-/** Import for a space's menus. */
-export function SpaceToolItems({ menu, tree }: { menu: Menu; tree: SpaceTree }): React.JSX.Element {
-  const { tools } = useWorkspace()
-  const { Item } = parts(menu)
-  return (
-    <Item onSelect={() => void tools.importFromDialog(tree.space.id, null)}>
-      <FileUp className="size-3.5" />
-      Import files…
-    </Item>
   )
 }
 

@@ -1,17 +1,20 @@
 import { useState } from 'react'
 import {
   Archive,
+  ArchiveRestore,
   ChevronDown,
   ChevronRight,
   Copy,
   CopyPlus,
+  Download,
   Folder,
   KeyRound,
   Pencil,
   Plus,
   Columns2,
   SquareArrowOutUpRight,
-  Trash2
+  Trash2,
+  Upload
 } from 'lucide-react'
 import type { FolderNode, PageSummary, SpaceTree } from '@shared/api'
 import { defaultPageTitle, displayTitle } from '@shared/titles'
@@ -51,7 +54,7 @@ import { dragFromSpace, readTreeDrop, writeTreeDrag } from '@/lib/tree-drag'
 import { isMac, wantsNewTab } from '@/lib/platform'
 import { useWorkspace } from '@/lib/workspace'
 import { EmptyState } from '@/components/empty-state'
-import { FolderToolItems, SidebarPageTools, SpaceToolItems } from '@/components/tree-tool-items'
+import { FolderToolItems, SidebarPageTools } from '@/components/tree-tool-items'
 import { nativeFormat, pageAs } from '@shared/page-formats'
 import { useTreeFocus, useTreeItem } from '@/lib/tree-focus'
 import { shortcutLabel, type TreeCommand } from '@/lib/tree-keys'
@@ -291,14 +294,19 @@ function PageRow({
         <SidebarPageTools menu="context" page={page} spaceId={spaceId} />
         <ContextMenuSeparator />
         {page.deletedAt ? (
-          <ContextMenuItem onSelect={() => void restorePage(page.id)}>Restore</ContextMenuItem>
+          <ContextMenuItem onSelect={() => void restorePage(page.id)}>
+            <ArchiveRestore className="size-3.5" />
+            Restore
+          </ContextMenuItem>
         ) : page.archived ? (
           <ContextMenuItem disabled={page.locked} onSelect={() => void unarchivePage(page.id)}>
+            <ArchiveRestore className="size-3.5" />
             Unarchive
             {page.locked ? <LockHint>{lockHint('unarchive')}</LockHint> : null}
           </ContextMenuItem>
         ) : (
           <ContextMenuItem disabled={page.locked} onSelect={() => void archivePage(page.id)}>
+            <Archive className="size-3.5" />
             Archive
             {page.locked ? <LockHint>{lockHint('archive')}</LockHint> : null}
           </ContextMenuItem>
@@ -710,10 +718,13 @@ export function SpaceSection({ tree }: { tree: SpaceTree }): React.JSX.Element {
             Secrets
           </ContextMenuItem>
           <ContextMenuItem onSelect={() => void exportSpace(tree.space.id)}>
+            <Download className="size-3.5" />
             Export space
           </ContextMenuItem>
-          <ContextMenuItem onSelect={() => void importSpace()}>Import space</ContextMenuItem>
-          <SpaceToolItems menu="context" tree={tree} />
+          <ContextMenuItem onSelect={() => void importSpace()}>
+            <Upload className="size-3.5" />
+            Import space
+          </ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem onSelect={() => item.setRenaming(true)}>
             <Pencil className="size-3.5" />

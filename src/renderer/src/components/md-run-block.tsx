@@ -16,6 +16,7 @@ import { RunButton } from '@/components/run-button'
 import { Segmented } from '@/components/editor-bar'
 import { useRunClock } from '@/lib/run-clock'
 import { useRunPage } from '@/lib/run-page'
+import { useEditable } from '@/lib/use-editable'
 
 export const RunnableCode = Node.create({
   name: 'runnableCode',
@@ -74,7 +75,7 @@ function RunnableCodeView({
   getPos
 }: ReactNodeViewProps): React.JSX.Element {
   const language = node.attrs.language === 'typescript' ? 'typescript' : 'javascript'
-  const canEdit = editor.isEditable
+  const canEdit = useEditable(editor)
   const paper = getRunContext(editor)
   const pageId = paper.pageId
   const runner = useRunPage({ tabId: pageId })

@@ -15,6 +15,7 @@ import { codeHighlightPlugin } from '@/lib/code-highlight'
 import { CODE_LANGUAGES, languageLabel } from '@/lib/code-languages'
 import { copyText } from '@/lib/clipboard'
 import { cn } from '@/lib/utils'
+import { useEditable } from '@/lib/use-editable'
 
 /** The stored `codeBlock` node, with a language picker, a copy button, and highlighting. */
 export const PaperCodeBlock = CodeBlock.extend({
@@ -34,7 +35,7 @@ export const PaperCodeBlock = CodeBlock.extend({
 function CodeBlockView({ node, updateAttributes, editor }: ReactNodeViewProps): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
-  const canEdit = editor.isEditable
+  const canEdit = useEditable(editor)
   const language = typeof node.attrs.language === 'string' ? node.attrs.language : ''
 
   const copy = (): void => {

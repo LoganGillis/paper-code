@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { Callout } from '@/lib/md-schema'
+import { useEditable } from '@/lib/use-editable'
 
 const CALLOUT_STYLES: Record<CalloutKind, { label: string; icon: LucideIcon }> = {
   note: { label: 'Note', icon: Info },
@@ -24,12 +25,13 @@ export const PaperCallout = Callout.extend({
 })
 
 function CalloutView({ node, updateAttributes, editor }: ReactNodeViewProps): React.JSX.Element {
+  const canEdit = useEditable(editor)
   const kind = calloutKind(node.attrs.kind)
   const { icon: Icon, label } = CALLOUT_STYLES[kind]
   return (
     <NodeViewWrapper className="paper-callout" data-kind={kind}>
       <span className="paper-callout-icon" contentEditable={false}>
-        {editor.isEditable ? (
+        {canEdit ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type="button" aria-label={`${label} callout, change kind`} title={label}>
